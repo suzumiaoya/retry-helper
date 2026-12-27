@@ -67,7 +67,7 @@ import {
 // 49px per hour -> 19:00–20:30 title & time sit cleanly above Spotlight, their colored lower halves
 // refract through Spotlight, and 20:45 starts cleanly below the initial 1366x768 fold (zero cut text!)
 const HOUR_HEIGHT_PX = 49;
-const PX_PER_MINUTE = HOUR_HEIGHT_PX / 60;
+const MOBILE_DAY_HOUR_HEIGHT_PX = 60;
 
 const WEEKDAY_NAMES: readonly string[] = [
   '周一',
@@ -78,6 +78,38 @@ const WEEKDAY_NAMES: readonly string[] = [
   '周六',
   '周日',
 ];
+
+const WEEKDAY_SHORT_CHARS: readonly string[] = [
+  '一',
+  '二',
+  '三',
+  '四',
+  '五',
+  '六',
+  '日',
+];
+
+function useIsMobileViewport(): boolean {
+  const [isMobile, setIsMobile] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return window.matchMedia('(max-width: 767px)').matches;
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const mql = window.matchMedia('(max-width: 767px)');
+    const onChange = (e: MediaQueryListEvent) => setIsMobile(e.matches);
+    setIsMobile(mql.matches);
+    if (typeof mql.addEventListener === 'function') {
+      mql.addEventListener('change', onChange);
+      return () => mql.removeEventListener('change', onChange);
+    }
+    mql.addListener(onChange);
+    return () => mql.removeListener(onChange);
+  }, []);
+
+  return isMobile;
+}
 
 const FIXED_EVENT_TYPE_LABELS: Record<FixedEventType, string> = {
   reschedule: '调课',
@@ -431,6 +463,42 @@ export function WeekCalendarView({
   const weekSunday = weekDays[6].date;
   const today = useMemo(() => new Date(), []);
 
+  // Mobile responsive Single-Day / Week-Glance mode (< 768px)
+  const isMobile = useIsMobileViewport();
+  const [mobileViewMode, setMobileViewMode] = useState<'day' | 'week'>('day');
+  const [selectedDayIndex, setSelectedDayIndex] = useState<number>(() => {
+    const idx = getDayOfWeek(new Date()) - 1;
+    return clamp(idx, 0, 6);
+  });
+
+  // Sync selectedDayIndex when switching weeks (default to today if in week, else Monday)
+  useEffect(() => {
+    const todayIdx = weekDays.findIndex((d) => isSameLocalDate(d.date, today));
+    setSelectedDayIndex(todayIdx >= 0 ? todayIdx : 0);
+  }, [weekDays, today]);
+
+  // Listen to mobile top bar "今" button when already on current week
+  useEffect(() => {
+    const handleJumpToday = () => {
+      const todayIdx = weekDays.findIndex((d) =>
+        isSameLocalDate(d.date, new Date()),
+      );
+      if (todayIdx >= 0) {
+        setSelectedDayIndex(todayIdx);
+      }
+    };
+    window.addEventListener('smart-schedule:jump-today', handleJumpToday);
+    return () => {
+      window.removeEventListener('smart-schedule:jump-today', handleJumpToday);
+    };
+  }, [weekDays]);
+
+  const isMobileDayView = isMobile && mobileViewMode === 'day';
+  const hourHeightPx = isMobileDayView
+    ? MOBILE_DAY_HOUR_HEIGHT_PX
+    : HOUR_HEIGHT_PX;
+  const pxPerMin = hourHeightPx / 60;
+
   const courseMap = useMemo(
     () => new Map(courses.map((c) => [c.id, c])),
     [courses],
@@ -590,10 +658,10 @@ export function WeekCalendarView({
     return {
       gridStartMin: startFloored,
       gridEndMin: endCeiled,
-      totalGridHeight: (endCeiled - startFloored) * PX_PER_MINUTE,
+      totalGridHeight: (endCeiled - startFloored) * pxPerMin,
       hourTicks: ticks,
     };
-  }, [coursesByDay, timedFixedByDay, blocksByDay]);
+  }, [coursesByDay, timedFixedByDay, blocksByDay, pxPerMin]);
 
   const dailyStartMin = useMemo(() => {
     try {
@@ -731,6 +799,9 @@ export function WeekCalendarView({
     constraints,
     gridStartMin,
     gridEndMin,
+    pxPerMin,
+    isMobileDayView,
+    selectedDayIndex,
     weekDays,
     committedBlocks,
     tasks,
@@ -744,6 +815,9 @@ export function WeekCalendarView({
     constraints,
     gridStartMin,
     gridEndMin,
+    pxPerMin,
+    isMobileDayView,
+    selectedDayIndex,
     weekDays,
     committedBlocks,
     tasks,
@@ -795,7 +869,7 @@ export function WeekCalendarView({
 
     const colRect = e.currentTarget.getBoundingClientRect();
     const clickOffsetY = e.clientY - colRect.top;
-    const rawMin = gridStartMin + clickOffsetY / PX_PER_MINUTE;
+    const rawMin = gridStartMin + clickOffsetY / pxPerMin;
     const step = 30;
     const snappedStart = clamp(
       Math.floor(rawMin / step) * step,
@@ -948,7 +1022,7 @@ export function WeekCalendarView({
 
     const rect = columnsContainerRef.current?.getBoundingClientRect();
     const pointerYMin = rect
-      ? gridStartMin + (e.clientY - rect.top) / PX_PER_MINUTE
+      ? gridStartMin + (e.clientY - rect.top) / pxPerMin
       : startMin;
     const pointerOffsetMin = clamp(pointerYMin - startMin, 0, durationMin);
 
@@ -987,19 +1061,23 @@ export function WeekCalendarView({
       const gran = Math.max(5, ctx.constraints.slotGranularityMinutes || 15);
       const currPointerYMin =
         ctx.gridStartMin +
-        (moveEvent.clientY - containerRect.top) / PX_PER_MINUTE;
+        (moveEvent.clientY - containerRect.top) / ctx.pxPerMin;
 
       let nextDayIndex = current.targetDayIndex;
       let nextStartMin = current.targetStartMin;
       let nextEndMin = current.targetEndMin;
 
       if (current.mode === 'move') {
-        const colWidth = containerRect.width / 7;
-        nextDayIndex = clamp(
-          Math.floor((moveEvent.clientX - containerRect.left) / colWidth),
-          0,
-          6,
-        );
+        if (ctx.isMobileDayView) {
+          nextDayIndex = ctx.selectedDayIndex;
+        } else {
+          const colWidth = containerRect.width / 7;
+          nextDayIndex = clamp(
+            Math.floor((moveEvent.clientX - containerRect.left) / colWidth),
+            0,
+            6,
+          );
+        }
         const rawStart = currPointerYMin - current.pointerOffsetMin;
         nextStartMin = clamp(
           snapToStep(rawStart, gran),
@@ -1307,9 +1385,18 @@ export function WeekCalendarView({
     displayBlocks.length === 0 &&
     displayFixedEvents.length === 0;
 
-  // Quick-add popover strictly clamped inside viewport [16, vw - 340] x [74, vh - 360]
+  // Quick-add popover strictly clamped inside viewport on desktop, bottom-sheet on mobile
   const quickAddStyle = useMemo<React.CSSProperties>(() => {
     if (!quickAdd || typeof window === 'undefined') return {};
+    if (isMobile) {
+      return {
+        left: '12px',
+        right: '12px',
+        bottom: 'calc(max(12px, env(safe-area-inset-bottom)) + 64px)',
+        width: 'auto',
+        maxHeight: '72dvh',
+      };
+    }
     const popW = 324;
     const maxLeft = Math.max(16, window.innerWidth - 340);
     const maxTop = Math.max(74, window.innerHeight - 360);
@@ -1321,11 +1408,103 @@ export function WeekCalendarView({
       width: `${popW}px`,
       maxHeight: 'calc(100vh - 96px)',
     };
-  }, [quickAdd]);
+  }, [quickAdd, isMobile]);
+
+  const visibleDays = useMemo(() => {
+    if (isMobileDayView) {
+      const idx = clamp(selectedDayIndex, 0, 6);
+      return [{ day: weekDays[idx], dayIdx: idx }];
+    }
+    return weekDays.map((day, dayIdx) => ({ day, dayIdx }));
+  }, [isMobileDayView, selectedDayIndex, weekDays]);
+
+  const timeGutterWidth = isMobileDayView ? 52 : isMobile ? 42 : 64;
+  const activeDay = weekDays[clamp(selectedDayIndex, 0, 6)];
+  const activeDayMins = dayScheduledMinutes[clamp(selectedDayIndex, 0, 6)];
+  const activeDayOverCap = activeDayMins > effectiveDailyCap;
+
+  const renderLegendPopover = () => (
+    <div className="lg-popover lg-animate-scale absolute top-full right-0 z-50 mt-1.5 w-64 max-w-[calc(100vw-28px)] space-y-3 p-3.5 text-left md:right-auto md:left-1.5">
+      <div className="flex items-center justify-between">
+        <span className="text-xs font-semibold lg-text-primary">
+          日程状态图例
+        </span>
+        <button
+          type="button"
+          onClick={() => setLegendOpen(false)}
+          className="lg-btn lg-btn-ghost h-5 w-5 rounded p-0"
+          aria-label="关闭图例"
+        >
+          <X className="h-3 w-3" />
+        </button>
+      </div>
+
+      <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+        <span className="inline-flex items-center gap-1.5 lg-text-secondary">
+          <span className="lg-course-block inline-block h-3 w-4 rounded-xs" />
+          固定课程
+        </span>
+        <span className="inline-flex items-center gap-1.5 lg-text-secondary">
+          <span className="lg-fixed-block inline-block h-3 w-4 rounded-xs" />
+          固定占位
+        </span>
+        {BLOCK_STATUS_ORDER.map((status) => {
+          const meta = BLOCK_STATUS_META[status];
+          return (
+            <span
+              key={status}
+              className="inline-flex items-center gap-1.5 lg-text-secondary"
+            >
+              <span
+                className={`lg-block ${meta.blockClass} inline-block h-3 w-4 rounded-xs`}
+              />
+              {meta.label}
+            </span>
+          );
+        })}
+      </div>
+
+      <div className="lg-divider space-y-1 border-t pt-2.5 text-[11px] lg-text-muted">
+        <div>
+          可用窗口：{displayConstraints.dailyStartTime} –{' '}
+          {displayConstraints.dailyEndTime}
+        </div>
+        <div>每日有效上限：{formatHoursCompact(effectiveDailyCap)}h</div>
+        <div>提示：点击空白处快速新建 · 拖拽改时段 · 拖底边改时长</div>
+      </div>
+
+      <div className="lg-divider flex flex-wrap items-center gap-1.5 border-t pt-2.5">
+        <GlassButton
+          variant="secondary"
+          size="xs"
+          disabled={isPreviewMode}
+          icon={<Eraser className="h-3 w-3" />}
+          onClick={() => {
+            setLegendOpen(false);
+            setClearDayDateStr(activeDay.dateStr);
+            setClearDayOpen(true);
+          }}
+        >
+          清空某天
+        </GlassButton>
+        <GlassButton
+          variant="ghost"
+          size="xs"
+          icon={<Settings2 className="h-3 w-3" />}
+          onClick={() => {
+            setLegendOpen(false);
+            onOpenConstraints();
+          }}
+        >
+          约束设置
+        </GlassButton>
+      </div>
+    </div>
+  );
 
   return (
     <div
-      className={`relative flex h-full w-full min-w-0 flex-col overflow-hidden pt-[68px] pr-3 pb-3 pl-3 transition-[padding-left] duration-200 ${
+      className={`relative flex h-full w-full min-w-0 flex-col overflow-hidden pt-[62px] pr-2.5 pb-2.5 pl-2.5 transition-[padding-left] duration-200 md:pt-[68px] md:pr-3 md:pb-3 md:pl-3 ${
         sidebarOpen ? 'lg:pl-[260px]' : ''
       }`}
     >
@@ -1339,262 +1518,394 @@ export function WeekCalendarView({
 
       {/* Clean Apple macOS Tahoe Rounded Calendar Workspace Card sitting cleanly beside floating sidebar & below floating top islands */}
       <div className="lg-calendar-card relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-[20px]">
-        {/* Crisp Pinned 7-Day Weekday Header (08:00 courses scroll strictly inside the container below and NEVER poke above 周一~周日) */}
-        <div
-          className="lg-divider z-20 grid shrink-0 border-b"
-          style={{
-            gridTemplateColumns: '64px repeat(7, minmax(0, 1fr))',
-            backgroundColor: 'var(--lg-calendar-header-bg)',
-          }}
-        >
-          {/* Left Corner Micro Action Icons (新增占位 / 清空某天 / 图例?) */}
+        {/* Mobile Single-Day Header & Horizontal Mon-Sun Pill Selector (< 768px) */}
+        {isMobile ? (
           <div
-            ref={legendRef}
-            className="lg-divider relative flex items-center justify-center gap-0.5 border-r px-0.5 py-2"
+            className="lg-divider z-20 shrink-0 border-b"
+            style={{ backgroundColor: 'var(--lg-calendar-header-bg)' }}
           >
-            <button
-              type="button"
-              disabled={isPreviewMode}
-              onClick={() => openNewFixedEventModal(weekDays[0].dateStr)}
-              title="新增固定占位事件"
-              aria-label="新增固定占位"
-              className="lg-btn lg-btn-ghost h-5 w-5 rounded-md p-0"
-            >
-              <CalendarPlus className="h-3 w-3" />
-            </button>
-            <button
-              type="button"
-              disabled={isPreviewMode}
-              onClick={() => {
-                setClearDayDateStr(weekDays[0].dateStr);
-                setClearDayOpen(true);
-              }}
-              title="清空某天未完成排程"
-              aria-label="清空某天"
-              className="lg-btn lg-btn-ghost h-5 w-5 rounded-md p-0"
-            >
-              <Eraser className="h-3 w-3" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setLegendOpen((v) => !v)}
-              title="状态图例"
-              aria-label="状态图例"
-              className={`lg-btn h-5 w-5 rounded-md p-0 ${
-                legendOpen ? 'lg-btn-secondary' : 'lg-btn-ghost'
-              }`}
-            >
-              <HelpCircle className="h-3 w-3" />
-            </button>
-
-            {/* Unobtrusive Glass Legend & Quick-Tools Popover */}
-            {legendOpen && (
-              <div className="lg-popover lg-animate-scale absolute top-full left-1.5 z-50 mt-1.5 w-64 space-y-3 p-3.5 text-left">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold lg-text-primary">
-                    日程状态图例
+            {/* Compact Utility Strip: Selected Day Meta + 日/周 Toggle + Quick Actions */}
+            <div className="flex items-center justify-between gap-2 px-3 pt-2.5 pb-1.5">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="truncate text-[13px] font-semibold tracking-tight tabular-nums lg-text-primary">
+                  {isMobileDayView
+                    ? `${activeDay.monthDay} · ${activeDay.label}`
+                    : `第 ${selectedWeek} 周总览`}
+                </span>
+                {isMobileDayView && (
+                  <span
+                    className={`shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-semibold tabular-nums ${
+                      activeDayOverCap
+                        ? 'bg-[#FF3B30]/14 text-[#C92218] dark:bg-[#FF453A]/20 dark:text-[#FF8A82]'
+                        : 'bg-[#007AFF]/10 text-[#0066D6] dark:bg-[#0A84FF]/20 dark:text-[#66B2FF]'
+                    }`}
+                  >
+                    {formatHoursCompact(activeDayMins)}/
+                    {formatHoursCompact(effectiveDailyCap)}h
                   </span>
+                )}
+              </div>
+
+              <div
+                ref={legendRef}
+                className="relative flex shrink-0 items-center gap-1"
+              >
+                <div
+                  role="group"
+                  aria-label="切换日视图或周视图"
+                  className="lg-nav-track inline-flex rounded-full p-0.5"
+                >
                   <button
                     type="button"
-                    onClick={() => setLegendOpen(false)}
-                    className="lg-btn lg-btn-ghost h-5 w-5 rounded p-0"
-                    aria-label="关闭图例"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-2 gap-1.5 text-[11px]">
-                  <span className="inline-flex items-center gap-1.5 lg-text-secondary">
-                    <span className="lg-course-block inline-block h-3 w-4 rounded-xs" />
-                    固定课程
-                  </span>
-                  <span className="inline-flex items-center gap-1.5 lg-text-secondary">
-                    <span className="lg-fixed-block inline-block h-3 w-4 rounded-xs" />
-                    固定占位
-                  </span>
-                  {BLOCK_STATUS_ORDER.map((status) => {
-                    const meta = BLOCK_STATUS_META[status];
-                    return (
-                      <span
-                        key={status}
-                        className="inline-flex items-center gap-1.5 lg-text-secondary"
-                      >
-                        <span
-                          className={`lg-block ${meta.blockClass} inline-block h-3 w-4 rounded-xs`}
-                        />
-                        {meta.label}
-                      </span>
-                    );
-                  })}
-                </div>
-
-                <div className="lg-divider space-y-1 border-t pt-2.5 text-[11px] lg-text-muted">
-                  <div>
-                    可用窗口：{displayConstraints.dailyStartTime} –{' '}
-                    {displayConstraints.dailyEndTime}
-                  </div>
-                  <div>
-                    每日有效上限：{formatHoursCompact(effectiveDailyCap)}h
-                  </div>
-                  <div>
-                    提示：点击空白处快速新建 · 拖拽改时段 · 拖底边改时长
-                  </div>
-                </div>
-
-                <div className="lg-divider flex flex-wrap items-center gap-1.5 border-t pt-2.5">
-                  <GlassButton
-                    variant="secondary"
-                    size="xs"
-                    disabled={isPreviewMode}
-                    icon={<Eraser className="h-3 w-3" />}
-                    onClick={() => {
-                      setLegendOpen(false);
-                      setClearDayDateStr(weekDays[0].dateStr);
-                      setClearDayOpen(true);
-                    }}
-                  >
-                    清空某天
-                  </GlassButton>
-                  <GlassButton
-                    variant="ghost"
-                    size="xs"
-                    icon={<Settings2 className="h-3 w-3" />}
-                    onClick={() => {
-                      setLegendOpen(false);
-                      onOpenConstraints();
-                    }}
-                  >
-                    约束设置
-                  </GlassButton>
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* 7 Crisp Day Column Headers */}
-          {weekDays.map((day, idx) => {
-            const isToday = isSameLocalDate(day.date, today);
-            const dayMins = dayScheduledMinutes[idx];
-            const ratio =
-              effectiveDailyCap > 0
-                ? Math.min(1, dayMins / effectiveDailyCap)
-                : 0;
-            const overCap = dayMins > effectiveDailyCap;
-
-            return (
-              <div
-                key={day.dateStr}
-                className="lg-divider flex min-w-0 flex-col items-center justify-center border-r px-1 py-2 last:border-r-0"
-                style={
-                  isToday
-                    ? { backgroundColor: 'var(--lg-today-col-bg)' }
-                    : undefined
-                }
-              >
-                <div className="flex items-center gap-1.5">
-                  <span
-                    className={`text-xs font-medium ${
-                      isToday
-                        ? 'font-semibold text-[#007AFF] dark:text-[#0A84FF]'
+                    aria-pressed={mobileViewMode === 'day'}
+                    onClick={() => setMobileViewMode('day')}
+                    className={`cursor-pointer rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition-all ${
+                      mobileViewMode === 'day'
+                        ? 'lg-nav-pill-active'
                         : 'lg-text-secondary'
                     }`}
                   >
-                    {day.label}
-                  </span>
-                  <span
-                    className={`inline-flex h-6 min-w-[24px] items-center justify-center rounded-full px-1 text-xs font-semibold tabular-nums ${
-                      isToday
-                        ? 'bg-[#007AFF] text-white dark:bg-[#0A84FF]'
-                        : 'lg-text-primary'
+                    日
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={mobileViewMode === 'week'}
+                    onClick={() => setMobileViewMode('week')}
+                    className={`cursor-pointer rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition-all ${
+                      mobileViewMode === 'week'
+                        ? 'lg-nav-pill-active'
+                        : 'lg-text-secondary'
                     }`}
                   >
-                    {day.dayNum}
-                  </span>
+                    周
+                  </button>
                 </div>
 
-                {/* Subtle Daily Load Micro-Bar + Compact Hours Readout */}
-                <div
-                  className="mt-1 flex items-center gap-1.5"
-                  title={`${day.monthDay} 已排 ${formatHoursCompact(dayMins)}h / 有效上限 ${formatHoursCompact(effectiveDailyCap)}h`}
+                <button
+                  type="button"
+                  disabled={isPreviewMode}
+                  onClick={() => openNewFixedEventModal(activeDay.dateStr)}
+                  title="新增固定占位事件"
+                  aria-label="新增固定占位"
+                  className="lg-btn lg-btn-ghost h-7 w-7 rounded-full p-0"
                 >
-                  <div className="h-1 w-9 overflow-hidden rounded-full bg-black/[0.07] dark:bg-white/[0.12]">
-                    <div
-                      className={`h-full rounded-full transition-all duration-200 ${
-                        overCap
-                          ? 'bg-[#FF3B30] dark:bg-[#FF453A]'
-                          : ratio > 0.8
-                            ? 'bg-[#FF9500] dark:bg-[#FF9F0A]'
-                            : 'bg-[#007AFF] dark:bg-[#0A84FF]'
-                      }`}
-                      style={{ width: `${Math.round(ratio * 100)}%` }}
-                    />
-                  </div>
-                  <span
-                    className={`text-[10px] leading-none tabular-nums ${
-                      overCap
-                        ? 'font-semibold text-[#FF3B30] dark:text-[#FF453A]'
-                        : 'lg-text-muted'
-                    }`}
-                  >
-                    {formatHoursCompact(dayMins)}/
-                    {formatHoursCompact(effectiveDailyCap)}h
-                  </span>
-                </div>
-              </div>
-            );
-          })}
-        </div>
+                  <CalendarPlus className="h-3.5 w-3.5" />
+                </button>
 
-        {/* All-Day Fixed Events Row (pinned cleanly below weekday header when present) */}
-        {hasAnyAllDay && (
+                <button
+                  type="button"
+                  onClick={() => setLegendOpen((v) => !v)}
+                  title="状态图例与快捷操作"
+                  aria-label="状态图例"
+                  className={`lg-btn h-7 w-7 rounded-full p-0 ${
+                    legendOpen ? 'lg-btn-secondary' : 'lg-btn-ghost'
+                  }`}
+                >
+                  <HelpCircle className="h-3.5 w-3.5" />
+                </button>
+
+                {legendOpen && renderLegendPopover()}
+              </div>
+            </div>
+
+            {/* Horizontal 7-Day Mon-Sun Pill Selector Strip (Single-Day Mode) */}
+            {isMobileDayView ? (
+              <div
+                role="tablist"
+                aria-label="选择星期"
+                className="grid grid-cols-7 gap-1 px-2 pb-2"
+              >
+                {weekDays.map((day, idx) => {
+                  const isToday = isSameLocalDate(day.date, today);
+                  const isSelected = idx === selectedDayIndex;
+                  const hasScheduled = blocksByDay[idx].length > 0;
+                  const hasCourses = coursesByDay[idx].length > 0;
+
+                  return (
+                    <button
+                      key={day.dateStr}
+                      type="button"
+                      role="tab"
+                      aria-selected={isSelected}
+                      aria-label={`${day.label} ${day.monthDay}`}
+                      onClick={() => setSelectedDayIndex(idx)}
+                      className={`flex min-h-[54px] cursor-pointer flex-col items-center justify-center gap-0.5 rounded-2xl py-1 transition-colors ${
+                        isSelected
+                          ? 'bg-[#007AFF]/10 dark:bg-[#0A84FF]/18'
+                          : 'hover:bg-black/[0.03] dark:hover:bg-white/[0.05]'
+                      }`}
+                    >
+                      <span
+                        className={`text-[10px] leading-none font-medium ${
+                          isSelected || isToday
+                            ? 'font-semibold text-[#007AFF] dark:text-[#66B2FF]'
+                            : 'lg-text-muted'
+                        }`}
+                      >
+                        {WEEKDAY_SHORT_CHARS[idx]}
+                      </span>
+                      <span
+                        className={`mt-0.5 inline-flex h-7 w-7 items-center justify-center rounded-full text-[13px] font-semibold tabular-nums transition-all ${
+                          isSelected
+                            ? 'bg-[#007AFF] text-white shadow-[0_2px_8px_rgba(0,122,255,0.42)] dark:bg-[#0A84FF]'
+                            : isToday
+                              ? 'bg-[#007AFF]/12 text-[#007AFF] dark:bg-[#0A84FF]/22 dark:text-[#66B2FF]'
+                              : 'lg-text-primary'
+                        }`}
+                      >
+                        {day.dayNum}
+                      </span>
+                      <span className="mt-0.5 flex h-1.5 items-center justify-center gap-0.5">
+                        {isToday && (
+                          <span
+                            className="h-1.5 w-1.5 rounded-full bg-[#FF3B30] dark:bg-[#FF453A]"
+                            title="今天"
+                          />
+                        )}
+                        {hasScheduled ? (
+                          <span
+                            className="h-1 w-1 rounded-full bg-[#007AFF] dark:bg-[#66B2FF]"
+                            title="有排程块"
+                          />
+                        ) : hasCourses ? (
+                          <span
+                            className="h-1 w-1 rounded-full bg-black/25 dark:bg-white/30"
+                            title="有课程"
+                          />
+                        ) : null}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              /* Compact 7-Column Weekday Header in Mobile Week-Glance Mode */
+              <div
+                className="lg-divider grid border-t"
+                style={{
+                  gridTemplateColumns: `${timeGutterWidth}px repeat(7, minmax(0, 1fr))`,
+                }}
+              >
+                <div className="lg-divider border-r py-1.5" />
+                {weekDays.map((day, idx) => {
+                  const isToday = isSameLocalDate(day.date, today);
+                  return (
+                    <button
+                      key={day.dateStr}
+                      type="button"
+                      onClick={() => {
+                        setSelectedDayIndex(idx);
+                        setMobileViewMode('day');
+                      }}
+                      className="lg-divider flex min-w-0 cursor-pointer flex-col items-center justify-center border-r py-1.5 last:border-r-0"
+                      style={
+                        isToday
+                          ? { backgroundColor: 'var(--lg-today-col-bg)' }
+                          : undefined
+                      }
+                    >
+                      <span
+                        className={`text-[10px] font-medium ${
+                          isToday
+                            ? 'font-semibold text-[#007AFF] dark:text-[#0A84FF]'
+                            : 'lg-text-muted'
+                        }`}
+                      >
+                        {WEEKDAY_SHORT_CHARS[idx]}
+                      </span>
+                      <span
+                        className={`mt-0.5 inline-flex h-5 w-5 items-center justify-center rounded-full text-[11px] font-semibold tabular-nums ${
+                          isToday
+                            ? 'bg-[#007AFF] text-white dark:bg-[#0A84FF]'
+                            : 'lg-text-primary'
+                        }`}
+                      >
+                        {day.dayNum}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : (
+          /* Crisp Pinned 7-Day Weekday Header (Desktop >= 768px — 100% unchanged) */
           <div
-            className="lg-divider grid shrink-0 border-b bg-black/[0.02] dark:bg-white/[0.03]"
+            className="lg-divider z-20 grid shrink-0 border-b"
             style={{
               gridTemplateColumns: '64px repeat(7, minmax(0, 1fr))',
+              backgroundColor: 'var(--lg-calendar-header-bg)',
             }}
           >
-            <div className="lg-divider flex items-center justify-center border-r px-1 py-1 text-[10px] lg-text-muted">
-              全天
-            </div>
-            {allDayFixedByDay.map((events, idx) => (
-              <div
-                key={weekDays[idx].dateStr}
-                className="lg-divider flex min-w-0 flex-col gap-0.5 border-r p-1 last:border-r-0"
+            {/* Left Corner Micro Action Icons (新增占位 / 清空某天 / 图例?) */}
+            <div
+              ref={legendRef}
+              className="lg-divider relative flex items-center justify-center gap-0.5 border-r px-0.5 py-2"
+            >
+              <button
+                type="button"
+                disabled={isPreviewMode}
+                onClick={() => openNewFixedEventModal(weekDays[0].dateStr)}
+                title="新增固定占位事件"
+                aria-label="新增固定占位"
+                className="lg-btn lg-btn-ghost h-5 w-5 rounded-md p-0"
               >
-                {events.map((ev) => (
-                  <button
-                    key={ev.id}
-                    type="button"
-                    onClick={() => openEditFixedEventModal(ev)}
-                    className="lg-fixed-block cursor-pointer truncate px-1.5 py-0.5 text-left text-[10px] font-medium"
-                    title={`${ev.title}（全天 · 点击编辑）`}
+                <CalendarPlus className="h-3 w-3" />
+              </button>
+              <button
+                type="button"
+                disabled={isPreviewMode}
+                onClick={() => {
+                  setClearDayDateStr(weekDays[0].dateStr);
+                  setClearDayOpen(true);
+                }}
+                title="清空某天未完成排程"
+                aria-label="清空某天"
+                className="lg-btn lg-btn-ghost h-5 w-5 rounded-md p-0"
+              >
+                <Eraser className="h-3 w-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setLegendOpen((v) => !v)}
+                title="状态图例"
+                aria-label="状态图例"
+                className={`lg-btn h-5 w-5 rounded-md p-0 ${
+                  legendOpen ? 'lg-btn-secondary' : 'lg-btn-ghost'
+                }`}
+              >
+                <HelpCircle className="h-3 w-3" />
+              </button>
+
+              {legendOpen && renderLegendPopover()}
+            </div>
+
+            {/* 7 Crisp Day Column Headers */}
+            {weekDays.map((day, idx) => {
+              const isToday = isSameLocalDate(day.date, today);
+              const dayMins = dayScheduledMinutes[idx];
+              const ratio =
+                effectiveDailyCap > 0
+                  ? Math.min(1, dayMins / effectiveDailyCap)
+                  : 0;
+              const overCap = dayMins > effectiveDailyCap;
+
+              return (
+                <div
+                  key={day.dateStr}
+                  className="lg-divider flex min-w-0 flex-col items-center justify-center border-r px-1 py-2 last:border-r-0"
+                  style={
+                    isToday
+                      ? { backgroundColor: 'var(--lg-today-col-bg)' }
+                      : undefined
+                  }
+                >
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className={`text-xs font-medium ${
+                        isToday
+                          ? 'font-semibold text-[#007AFF] dark:text-[#0A84FF]'
+                          : 'lg-text-secondary'
+                      }`}
+                    >
+                      {day.label}
+                    </span>
+                    <span
+                      className={`inline-flex h-6 min-w-[24px] items-center justify-center rounded-full px-1 text-xs font-semibold tabular-nums ${
+                        isToday
+                          ? 'bg-[#007AFF] text-white dark:bg-[#0A84FF]'
+                          : 'lg-text-primary'
+                      }`}
+                    >
+                      {day.dayNum}
+                    </span>
+                  </div>
+
+                  {/* Subtle Daily Load Micro-Bar + Compact Hours Readout */}
+                  <div
+                    className="mt-1 flex items-center gap-1.5"
+                    title={`${day.monthDay} 已排 ${formatHoursCompact(dayMins)}h / 有效上限 ${formatHoursCompact(effectiveDailyCap)}h`}
                   >
-                    {ev.title}
-                  </button>
-                ))}
-              </div>
-            ))}
+                    <div className="h-1 w-9 overflow-hidden rounded-full bg-black/[0.07] dark:bg-white/[0.12]">
+                      <div
+                        className={`h-full rounded-full transition-all duration-200 ${
+                          overCap
+                            ? 'bg-[#FF3B30] dark:bg-[#FF453A]'
+                            : ratio > 0.8
+                              ? 'bg-[#FF9500] dark:bg-[#FF9F0A]'
+                              : 'bg-[#007AFF] dark:bg-[#0A84FF]'
+                        }`}
+                        style={{ width: `${Math.round(ratio * 100)}%` }}
+                      />
+                    </div>
+                    <span
+                      className={`text-[10px] leading-none tabular-nums ${
+                        overCap
+                          ? 'font-semibold text-[#FF3B30] dark:text-[#FF453A]'
+                          : 'lg-text-muted'
+                      }`}
+                    >
+                      {formatHoursCompact(dayMins)}/
+                      {formatHoursCompact(effectiveDailyCap)}h
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
 
-        {/* Internal Scrollable Time Grid Body (08:00 classes strictly clip below 周一~周日; bottom pb-24 gives clean scroll clearance below floating Spotlight pill) */}
-        <div className="lg-scroll relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto pt-[6px] pb-24">
+        {/* All-Day Fixed Events Row (pinned cleanly below header when present) */}
+        {hasAnyAllDay &&
+          (!isMobileDayView ||
+            allDayFixedByDay[clamp(selectedDayIndex, 0, 6)].length > 0) && (
+            <div
+              className="lg-divider grid shrink-0 border-b bg-black/[0.02] dark:bg-white/[0.03]"
+              style={{
+                gridTemplateColumns: `${timeGutterWidth}px repeat(${visibleDays.length}, minmax(0, 1fr))`,
+              }}
+            >
+              <div className="lg-divider flex items-center justify-center border-r px-1 py-1 text-[10px] lg-text-muted">
+                全天
+              </div>
+              {visibleDays.map(({ day, dayIdx }) => (
+                <div
+                  key={day.dateStr}
+                  className="lg-divider flex min-w-0 flex-col gap-0.5 border-r p-1 last:border-r-0"
+                >
+                  {allDayFixedByDay[dayIdx].map((ev) => (
+                    <button
+                      key={ev.id}
+                      type="button"
+                      onClick={() => openEditFixedEventModal(ev)}
+                      className="lg-fixed-block cursor-pointer truncate px-1.5 py-0.5 text-left text-[10px] font-medium"
+                      title={`${ev.title}（全天 · 点击编辑）`}
+                    >
+                      {ev.title}
+                    </button>
+                  ))}
+                </div>
+              ))}
+            </div>
+          )}
+
+        {/* Internal Scrollable Time Grid Body (bottom pb-[128px] on mobile clears floating tab bar + AI FAB; pb-24 on desktop clears Spotlight pill) */}
+        <div className="lg-scroll relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto pt-[6px] pb-[128px] md:pb-24">
           <div
             className="relative grid"
             style={{
-              gridTemplateColumns: '64px minmax(0, 1fr)',
+              gridTemplateColumns: `${timeGutterWidth}px minmax(0, 1fr)`,
               height: `${totalGridHeight}px`,
             }}
           >
             {/* Left Time Gutter */}
             <div className="lg-divider relative border-r select-none">
               {hourTicks.map((m) => {
-                const top = (m - gridStartMin) * PX_PER_MINUTE;
+                const top = (m - gridStartMin) * pxPerMin;
                 return (
                   <div
                     key={m}
-                    className="absolute right-2 left-0 -translate-y-1/2 text-right text-[10px] font-medium tabular-nums lg-text-muted"
+                    className="absolute right-1.5 left-0 -translate-y-1/2 text-right text-[10px] font-medium tabular-nums lg-text-muted md:right-2"
                     style={{ top: `${top}px` }}
                   >
                     {minutesToTimeStr(m)}
@@ -1603,16 +1914,16 @@ export function WeekCalendarView({
               })}
             </div>
 
-          {/* 7 Day Columns */}
+          {/* Day Columns (1 full-width column in mobile single-day view, 7 columns otherwise) */}
           <div
             ref={columnsContainerRef}
-            className="relative grid grid-cols-7"
+            className={`relative grid ${isMobileDayView ? 'grid-cols-1' : 'grid-cols-7'}`}
           >
             {/* Horizontal Hour & Half-Hour Grid Lines */}
             <div className="pointer-events-none absolute inset-0">
               {hourTicks.map((m) => {
-                const top = (m - gridStartMin) * PX_PER_MINUTE;
-                const halfTop = top + 30 * PX_PER_MINUTE;
+                const top = (m - gridStartMin) * pxPerMin;
+                const halfTop = top + 30 * pxPerMin;
                 return (
                   <React.Fragment key={m}>
                     {m > gridStartMin && (
@@ -1638,7 +1949,7 @@ export function WeekCalendarView({
               })}
             </div>
 
-            {weekDays.map((day, dayIdx) => {
+            {visibleDays.map(({ day, dayIdx }) => {
               const isToday = isSameLocalDate(day.date, today);
               return (
                 <div
@@ -1656,7 +1967,7 @@ export function WeekCalendarView({
                     <div
                       className="pointer-events-none absolute inset-x-0 top-0 bg-slate-900/[0.04] dark:bg-black/20"
                       style={{
-                        height: `${(dailyStartMin - gridStartMin) * PX_PER_MINUTE}px`,
+                        height: `${(dailyStartMin - gridStartMin) * pxPerMin}px`,
                       }}
                     />
                   )}
@@ -1664,7 +1975,7 @@ export function WeekCalendarView({
                     <div
                       className="pointer-events-none absolute inset-x-0 bottom-0 bg-slate-900/[0.04] dark:bg-black/20"
                       style={{
-                        height: `${(gridEndMin - dailyEndMin) * PX_PER_MINUTE}px`,
+                        height: `${(gridEndMin - dailyEndMin) * pxPerMin}px`,
                       }}
                     />
                   )}
@@ -1674,8 +1985,8 @@ export function WeekCalendarView({
                     <div
                       className="pointer-events-none absolute right-1 left-1 z-[3] flex items-center justify-center rounded-lg border border-dashed border-blue-500/80 bg-blue-500/15 text-[10px] font-semibold text-blue-700 dark:text-sky-200"
                       style={{
-                        top: `${(quickAdd.startMin - gridStartMin) * PX_PER_MINUTE}px`,
-                        height: `${Math.max(22, (quickAdd.endMin - quickAdd.startMin) * PX_PER_MINUTE)}px`,
+                        top: `${(quickAdd.startMin - gridStartMin) * pxPerMin}px`,
+                        height: `${Math.max(22, (quickAdd.endMin - quickAdd.startMin) * pxPerMin)}px`,
                       }}
                     >
                       {minutesToTimeStr(quickAdd.startMin)}–
@@ -1693,8 +2004,8 @@ export function WeekCalendarView({
                         key={u.id}
                         className="lg-unavailable-slot pointer-events-none absolute right-0.5 left-0.5 z-[1] flex items-center justify-center rounded-md px-1"
                         style={{
-                          top: `${(s - gridStartMin) * PX_PER_MINUTE}px`,
-                          height: `${(e - s) * PX_PER_MINUTE}px`,
+                          top: `${(s - gridStartMin) * pxPerMin}px`,
+                          height: `${(e - s) * pxPerMin}px`,
                         }}
                       >
                         <span className="truncate rounded-full bg-[#f5f5f7] px-2 py-0.5 text-[9.5px] font-medium lg-text-muted dark:bg-[#1c1c1e]">
@@ -1717,7 +2028,10 @@ export function WeekCalendarView({
                       const s = clamp(startMin, gridStartMin, gridEndMin);
                       const e = clamp(endMin, gridStartMin, gridEndMin);
                       if (e <= s) return null;
-                      const height = Math.max(22, (e - s) * PX_PER_MINUTE - 2);
+                      const height = Math.max(
+                        isMobileDayView ? 44 : 22,
+                        (e - s) * pxPerMin - 2,
+                      );
                       return (
                         <button
                           key={slot.id}
@@ -1732,27 +2046,43 @@ export function WeekCalendarView({
                               endTimeStr,
                             });
                           }}
-                          className="lg-course-block absolute right-1 left-1 z-[4] flex cursor-pointer flex-col justify-start overflow-hidden px-2 py-1.5 text-left"
+                          className={`lg-course-block absolute z-[4] flex cursor-pointer flex-col justify-start overflow-hidden text-left ${
+                            isMobileDayView
+                              ? 'right-2 left-2 px-3 py-2'
+                              : 'right-1 left-1 px-2 py-1.5'
+                          }`}
                           style={
                             {
-                              top: `${(s - gridStartMin) * PX_PER_MINUTE + 1}px`,
+                              top: `${(s - gridStartMin) * pxPerMin + 1}px`,
                               height: `${height}px`,
                               '--course-color': course?.color ?? '#007AFF',
                             } as React.CSSProperties
                           }
                           title={`${course?.name ?? '课程'} · ${startTimeStr}–${endTimeStr}${slot.location ? ` · ${slot.location}` : ''}${slot.teacher ? ` · ${slot.teacher}` : ''}`}
                         >
-                          <div className="truncate text-[12px] leading-snug font-semibold tracking-tight">
+                          <div
+                            className={`truncate leading-snug font-semibold tracking-tight ${
+                              isMobileDayView ? 'text-[13.5px]' : 'text-[12px]'
+                            }`}
+                          >
                             {course?.name ?? '未命名课程'}
                           </div>
                           {height >= 36 && (
-                            <div className="mt-0.5 truncate text-[10.5px] leading-tight tabular-nums opacity-75">
+                            <div
+                              className={`mt-0.5 truncate leading-tight tabular-nums opacity-80 ${
+                                isMobileDayView ? 'text-[11.5px]' : 'text-[10.5px]'
+                              }`}
+                            >
                               {startTimeStr}–{endTimeStr}
                               {slot.location ? ` · ${slot.location}` : ''}
                             </div>
                           )}
                           {height >= 58 && slot.teacher && (
-                            <div className="mt-0.5 truncate text-[10px] leading-tight tabular-nums opacity-60">
+                            <div
+                              className={`mt-0.5 truncate leading-tight tabular-nums opacity-65 ${
+                                isMobileDayView ? 'text-[11px]' : 'text-[10px]'
+                              }`}
+                            >
                               {slot.teacher} · 第{slot.startPeriod}-{slot.endPeriod}节
                             </div>
                           )}
@@ -1766,7 +2096,10 @@ export function WeekCalendarView({
                     const s = clamp(startMin, gridStartMin, gridEndMin);
                     const e = clamp(endMin, gridStartMin, gridEndMin);
                     if (e <= s) return null;
-                    const height = Math.max(22, (e - s) * PX_PER_MINUTE - 2);
+                    const height = Math.max(
+                      isMobileDayView ? 44 : 22,
+                      (e - s) * pxPerMin - 2,
+                    );
                     return (
                       <button
                         key={event.id}
@@ -1776,23 +2109,35 @@ export function WeekCalendarView({
                           setQuickAdd(null);
                           openEditFixedEventModal(event);
                         }}
-                        className="lg-fixed-block absolute right-1 left-1 z-[5] flex cursor-pointer flex-col justify-start overflow-hidden px-2 py-1 text-left"
+                        className={`lg-fixed-block absolute z-[5] flex cursor-pointer flex-col justify-start overflow-hidden text-left ${
+                          isMobileDayView
+                            ? 'right-2 left-2 px-3 py-2'
+                            : 'right-1 left-1 px-2 py-1'
+                        }`}
                         style={{
-                          top: `${(s - gridStartMin) * PX_PER_MINUTE + 1}px`,
+                          top: `${(s - gridStartMin) * pxPerMin + 1}px`,
                           height: `${height}px`,
                         }}
                         title={`${event.title}（${FIXED_EVENT_TYPE_LABELS[event.type]} · 不可拖动 · 点击编辑）`}
                       >
-                        <div className="flex items-center gap-1">
-                          <span className="shrink-0 rounded bg-black/[0.08] px-1 py-0.5 text-[9px] font-semibold dark:bg-white/[0.14]">
+                        <div className="flex items-center gap-1.5">
+                          <span className="shrink-0 rounded bg-black/[0.08] px-1 py-0.5 text-[9.5px] font-semibold dark:bg-white/[0.14]">
                             {FIXED_EVENT_TYPE_LABELS[event.type]}
                           </span>
-                          <span className="truncate text-[11.5px] leading-snug font-semibold">
+                          <span
+                            className={`truncate leading-snug font-semibold ${
+                              isMobileDayView ? 'text-[13px]' : 'text-[11.5px]'
+                            }`}
+                          >
                             {event.title}
                           </span>
                         </div>
                         {height >= 36 && (
-                          <div className="mt-0.5 truncate text-[10px] tabular-nums opacity-75">
+                          <div
+                            className={`mt-0.5 truncate tabular-nums opacity-75 ${
+                              isMobileDayView ? 'text-[11.5px]' : 'text-[10px]'
+                            }`}
+                          >
                             {formatBlockTimeRange(event.startTime, event.endTime)}
                           </div>
                         )}
@@ -1807,7 +2152,10 @@ export function WeekCalendarView({
                       const e = clamp(endMin, gridStartMin, gridEndMin);
                       if (e <= s) return null;
 
-                      const height = Math.max(22, (e - s) * PX_PER_MINUTE - 2);
+                      const height = Math.max(
+                        isMobileDayView ? 44 : 22,
+                        (e - s) * pxPerMin - 2,
+                      );
                       const task = taskMap.get(block.taskId);
                       const course = task?.courseId
                         ? courseMap.get(task.courseId)
@@ -1820,42 +2168,53 @@ export function WeekCalendarView({
                       const leftPct = colIndex * widthPct;
                       const canDrag =
                         !isPreviewMode && block.status !== 'completed';
+                      const insetPx = isMobileDayView ? 8 : 3;
 
                       return (
                         <div
                           key={block.id}
                           role="button"
                           tabIndex={0}
-                          onClick={(ev) => ev.stopPropagation()}
-                          onPointerDown={(ev) =>
-                            startBlockPointerInteraction(ev, block, 'move')
-                          }
+                          onClick={(ev) => {
+                            ev.stopPropagation();
+                            if (isMobile) {
+                              openBlockDetail(block);
+                            }
+                          }}
+                          onPointerDown={(ev) => {
+                            if (isMobile) return;
+                            startBlockPointerInteraction(ev, block, 'move');
+                          }}
                           onKeyDown={(ev) => {
                             if (ev.key === 'Enter' || ev.key === ' ') {
                               ev.preventDefault();
                               openBlockDetail(block);
                             }
                           }}
-                          className={`lg-block ${statusMeta.blockClass} absolute z-[8] flex flex-col justify-start px-2 py-1 text-left ${
-                            canDrag
+                          className={`lg-block ${statusMeta.blockClass} absolute z-[8] flex flex-col justify-start text-left ${
+                            isMobileDayView ? 'px-3 py-2' : 'px-2 py-1'
+                          } ${
+                            canDrag && !isMobile
                               ? 'cursor-grab active:cursor-grabbing'
                               : 'cursor-pointer'
                           } ${isDraggingThis ? 'opacity-30' : ''}`}
                           style={
                             {
-                              top: `${(s - gridStartMin) * PX_PER_MINUTE + 1}px`,
+                              top: `${(s - gridStartMin) * pxPerMin + 1}px`,
                               height: `${height}px`,
-                              left: `calc(${leftPct}% + 3px)`,
-                              width: `calc(${widthPct}% - 6px)`,
+                              left: `calc(${leftPct}% + ${insetPx}px)`,
+                              width: `calc(${widthPct}% - ${insetPx * 2}px)`,
                               '--block-accent': course?.color ?? undefined,
-                              touchAction: 'none',
+                              touchAction: isMobile ? 'manipulation' : 'none',
                             } as React.CSSProperties
                           }
                           title={`${task?.title ?? block.taskId} · ${formatBlockTimeRange(block.startTime, block.endTime)} · ${statusMeta.label}`}
                         >
-                          <div className="flex items-center justify-between gap-1">
+                          <div className="flex items-center justify-between gap-1.5">
                             <span
-                              className={`truncate text-[11.5px] leading-snug font-semibold tracking-tight ${
+                              className={`truncate leading-snug font-semibold tracking-tight ${
+                                isMobileDayView ? 'text-[13px]' : 'text-[11.5px]'
+                              } ${
                                 block.status === 'completed'
                                   ? 'line-through'
                                   : ''
@@ -1863,7 +2222,12 @@ export function WeekCalendarView({
                             >
                               {task?.title ?? '未命名任务'}
                             </span>
-                            <span className="shrink-0 opacity-85">
+                            <span className="flex shrink-0 items-center gap-1 opacity-85">
+                              {isMobileDayView && (
+                                <span className="rounded-full bg-black/[0.06] px-1.5 py-0.5 text-[9.5px] font-semibold dark:bg-white/[0.12]">
+                                  {statusMeta.label}
+                                </span>
+                              )}
                               {block.status === 'locked' && (
                                 <Lock className="h-3 w-3" />
                               )}
@@ -1880,7 +2244,11 @@ export function WeekCalendarView({
                           </div>
 
                           {height >= 36 && (
-                            <div className="mt-0.5 flex items-center justify-between gap-1 text-[10px] leading-tight opacity-75">
+                            <div
+                              className={`mt-0.5 flex items-center justify-between gap-1.5 leading-tight opacity-80 ${
+                                isMobileDayView ? 'text-[11.5px]' : 'text-[10px]'
+                              }`}
+                            >
                               <span className="truncate tabular-nums">
                                 {formatBlockTimeRange(
                                   block.startTime,
@@ -1888,16 +2256,23 @@ export function WeekCalendarView({
                                 )}
                               </span>
                               {course && (
-                                <span
-                                  className="h-1.5 w-1.5 shrink-0 rounded-full"
-                                  style={{ backgroundColor: course.color }}
-                                />
+                                <span className="flex shrink-0 items-center gap-1">
+                                  <span
+                                    className="h-2 w-2 shrink-0 rounded-full"
+                                    style={{ backgroundColor: course.color }}
+                                  />
+                                  {isMobileDayView && (
+                                    <span className="max-w-[110px] truncate text-[10.5px] font-medium">
+                                      {course.name}
+                                    </span>
+                                  )}
+                                </span>
                               )}
                             </div>
                           )}
 
-                          {/* Bottom Resize Handle (FR-501) */}
-                          {canDrag && (
+                          {/* Bottom Resize Handle (Desktop FR-501) */}
+                          {canDrag && !isMobile && (
                             <div
                               onPointerDown={(ev) =>
                                 startBlockPointerInteraction(ev, block, 'resize')
@@ -1923,8 +2298,8 @@ export function WeekCalendarView({
                             : 'lg-drop-invalid'
                         }`}
                         style={{
-                          top: `${(dragState.targetStartMin - gridStartMin) * PX_PER_MINUTE}px`,
-                          height: `${Math.max(22, (dragState.targetEndMin - dragState.targetStartMin) * PX_PER_MINUTE)}px`,
+                          top: `${(dragState.targetStartMin - gridStartMin) * pxPerMin}px`,
+                          height: `${Math.max(22, (dragState.targetEndMin - dragState.targetStartMin) * pxPerMin)}px`,
                         }}
                       >
                         <div className="flex items-center justify-between gap-1 text-[9.5px] font-bold">
@@ -1964,7 +2339,7 @@ export function WeekCalendarView({
                     <div
                       className="pointer-events-none absolute inset-x-0 z-10 flex items-center"
                       style={{
-                        top: `${(nowMinutes - gridStartMin) * PX_PER_MINUTE}px`,
+                        top: `${(nowMinutes - gridStartMin) * pxPerMin}px`,
                       }}
                     >
                       <span className="-ml-1 h-2 w-2 rounded-full bg-rose-500 shadow-xs" />

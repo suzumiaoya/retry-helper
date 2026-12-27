@@ -233,7 +233,7 @@ export function StudyCardsView({
   };
 
   return (
-    <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-5 pb-8">
+    <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-5 pb-24 md:pb-8">
       {/* Clean Compact Header Row */}
       <div className="flex flex-wrap items-center justify-between gap-3 px-1 pt-1">
         <div className="flex flex-wrap items-center gap-2.5">
@@ -431,10 +431,10 @@ export function StudyCardsView({
                   </div>
 
                   {/* 3 Crisp KPI Metrics */}
-                  <div className="grid grid-cols-3 gap-2.5">
-                    <div className="lg-tile rounded-2xl px-3 py-2.5">
+                  <div className="grid grid-cols-3 gap-2 sm:gap-2.5">
+                    <div className="lg-tile rounded-2xl px-2.5 py-2 sm:px-3 sm:py-2.5">
                       <div className="text-[11px] lg-text-muted">已投入</div>
-                      <div className="mt-0.5 text-lg font-bold tracking-tight tabular-nums text-emerald-600 dark:text-emerald-400">
+                      <div className="mt-0.5 text-base font-bold tracking-tight tabular-nums text-emerald-600 sm:text-lg dark:text-emerald-400">
                         {formatHours(report.investedMinutes)}
                         <span className="ml-0.5 text-xs font-normal lg-text-muted">
                           h
@@ -442,9 +442,9 @@ export function StudyCardsView({
                       </div>
                     </div>
 
-                    <div className="lg-tile rounded-2xl px-3 py-2.5">
+                    <div className="lg-tile rounded-2xl px-2.5 py-2 sm:px-3 sm:py-2.5">
                       <div className="text-[11px] lg-text-muted">剩余需求</div>
-                      <div className="mt-0.5 text-lg font-bold tracking-tight tabular-nums text-indigo-600 dark:text-indigo-400">
+                      <div className="mt-0.5 text-base font-bold tracking-tight tabular-nums text-indigo-600 sm:text-lg dark:text-indigo-400">
                         {formatHours(report.remainingMinutes)}
                         <span className="ml-0.5 text-xs font-normal lg-text-muted">
                           h
@@ -452,11 +452,12 @@ export function StudyCardsView({
                       </div>
                     </div>
 
-                    <div className="lg-tile rounded-2xl px-3 py-2.5">
+                    <div className="lg-tile rounded-2xl px-2.5 py-2 sm:px-3 sm:py-2.5">
                       <div className="truncate text-[11px] lg-text-muted">
-                        考前可用 · 估算值
+                        <span className="sm:hidden">考前可用(估)</span>
+                        <span className="hidden sm:inline">考前可用 · 估算值</span>
                       </div>
-                      <div className="mt-0.5 text-lg font-bold tracking-tight tabular-nums lg-text-primary">
+                      <div className="mt-0.5 text-base font-bold tracking-tight tabular-nums lg-text-primary sm:text-lg">
                         {report.examDate ? (
                           <>
                             {formatHours(report.availableMinutes)}

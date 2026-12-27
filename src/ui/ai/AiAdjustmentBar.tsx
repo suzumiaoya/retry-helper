@@ -561,8 +561,8 @@ export function AiAdjustmentBar({
 
   return (
     <>
-      {/* Apple macOS Tahoe Floating Spotlight Liquid Glass Pill (Bottom-Center) */}
-      <div className="pointer-events-none fixed bottom-4 left-1/2 z-40 -translate-x-1/2">
+      {/* Apple macOS Tahoe Floating Spotlight Liquid Glass Pill (Desktop Bottom-Center) */}
+      <div className="pointer-events-none fixed bottom-4 left-1/2 z-40 hidden -translate-x-1/2 md:block">
         <LiquidGlassSurface
           as="button"
           type="button"
@@ -591,12 +591,36 @@ export function AiAdjustmentBar({
         </LiquidGlassSurface>
       </div>
 
-      {/* Floating Glass Spotlight Command Palette */}
+      {/* iOS 26 Mobile Floating Liquid Glass AI Pill Button (Cleanly above bottom tab bar) */}
+      <div className="pointer-events-none fixed right-4 bottom-[calc(max(12px,env(safe-area-inset-bottom))+68px)] z-40 md:hidden">
+        <LiquidGlassSurface
+          as="button"
+          type="button"
+          variant="spotlight"
+          radius="pill"
+          onClick={() => {
+            setErrorInfo(null);
+            setPaletteOpen(true);
+          }}
+          aria-label="打开 AI 智能助手"
+          className="pointer-events-auto h-[44px] cursor-pointer"
+          contentClassName="gap-2 px-3.5"
+        >
+          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#007AFF] text-white shadow-[0_2px_8px_rgba(0,122,255,0.4)] dark:bg-[#0A84FF]">
+            <Sparkles className="h-3.5 w-3.5" />
+          </span>
+          <span className="text-[13px] font-semibold tracking-tight lg-text-primary">
+            AI
+          </span>
+        </LiquidGlassSurface>
+      </div>
+
+      {/* Floating Glass Spotlight Command Palette (Bottom Sheet on Mobile, Centered Spotlight on Desktop) */}
       {paletteOpen &&
         typeof document !== 'undefined' &&
         createPortal(
           <div
-            className="lg-animate-fade fixed inset-0 z-50 flex items-start justify-center px-4 pt-[14vh]"
+            className="lg-animate-fade fixed inset-0 z-50 flex items-end justify-center p-0 sm:items-start sm:px-4 sm:pt-[14vh]"
             style={{ backgroundColor: 'var(--lg-backdrop-scrim)' }}
             onMouseDown={(e) => {
               if (e.target === e.currentTarget) {
@@ -608,8 +632,12 @@ export function AiAdjustmentBar({
               role="dialog"
               aria-modal="true"
               aria-label="AI 智能指令面板"
-              className="lg-modal lg-animate-spotlight w-full max-w-xl overflow-hidden p-4"
+              className="lg-modal lg-animate-sheet-up sm:lg-animate-spotlight w-full max-w-xl overflow-hidden rounded-t-[26px] rounded-b-none p-4 pb-[max(18px,env(safe-area-inset-bottom))] sm:rounded-[22px] sm:pb-4"
             >
+              <div
+                aria-hidden="true"
+                className="mx-auto mb-3 h-1 w-9 rounded-full bg-black/15 sm:hidden dark:bg-white/20"
+              />
               {/* Segmented Toggle Header */}
               <div className="mb-3 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">

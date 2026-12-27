@@ -93,9 +93,9 @@ export interface GlassCardProps
 
 const CARD_PADDING: Record<NonNullable<GlassCardProps['padding']>, string> = {
   none: '',
-  sm: 'p-3.5',
-  md: 'p-4.5',
-  lg: 'p-6',
+  sm: 'p-3 sm:p-3.5',
+  md: 'p-3.5 sm:p-4.5',
+  lg: 'p-4 sm:p-6',
 };
 
 export const GlassCard = forwardRef<HTMLDivElement, GlassCardProps>(
@@ -689,7 +689,7 @@ export function GlassModal({
 
   return createPortal(
     <div
-      className="lg-scrim lg-animate-fade fixed inset-0 z-50 flex items-center justify-center p-4 backdrop-blur-[6px] sm:p-6"
+      className="lg-scrim lg-animate-fade fixed inset-0 z-50 flex items-end justify-center p-0 backdrop-blur-[6px] sm:items-center sm:p-6"
       style={{ backgroundColor: 'var(--lg-backdrop-scrim)' }}
       onMouseDown={(e) => {
         if (closeOnBackdrop && e.target === e.currentTarget) {
@@ -702,13 +702,17 @@ export function GlassModal({
         aria-modal="true"
         aria-labelledby={title ? titleId : undefined}
         className={cx(
-          'lg-modal lg-animate-scale flex max-h-[88vh] w-full flex-col overflow-hidden',
+          'lg-modal lg-animate-sheet-up sm:lg-animate-scale flex max-h-[88dvh] w-full flex-col overflow-hidden rounded-t-[26px] rounded-b-none sm:max-h-[88vh] sm:rounded-[24px]',
           MODAL_SIZE[size],
           className,
         )}
       >
+        <div
+          aria-hidden="true"
+          className="mx-auto mt-2.5 mb-0.5 h-1 w-9 shrink-0 rounded-full bg-black/15 sm:hidden dark:bg-white/20"
+        />
         {(title !== undefined || !hideCloseButton) && (
-          <div className="lg-divider flex shrink-0 items-start justify-between gap-4 border-b px-6 py-4">
+          <div className="lg-divider flex shrink-0 items-start justify-between gap-4 border-b px-4 py-3.5 sm:px-6 sm:py-4">
             <div className="min-w-0">
               {title !== undefined && (
                 <h2
@@ -737,12 +741,12 @@ export function GlassModal({
           </div>
         )}
 
-        <div className="lg-scroll flex-1 overflow-y-auto px-6 py-5">
+        <div className="lg-scroll flex-1 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5">
           {children}
         </div>
 
         {footer !== undefined && (
-          <div className="lg-divider flex shrink-0 items-center justify-end gap-2.5 border-t px-6 py-4">
+          <div className="lg-divider flex shrink-0 items-center justify-end gap-2.5 border-t px-4 py-3.5 pb-[max(14px,env(safe-area-inset-bottom))] sm:px-6 sm:py-4">
             {footer}
           </div>
         )}
@@ -1103,7 +1107,7 @@ export function ToastContainer({
     <div
       aria-live="polite"
       className={cx(
-        'pointer-events-none fixed right-4 bottom-[64px] z-[60] flex max-w-sm flex-col-reverse items-end gap-2',
+        'pointer-events-none fixed inset-x-3 top-[60px] z-[60] flex flex-col items-center gap-2 md:inset-x-auto md:top-auto md:right-4 md:bottom-[64px] md:max-w-sm md:flex-col-reverse md:items-end',
         className,
       )}
     >
@@ -1112,7 +1116,7 @@ export function ToastContainer({
           key={item.id}
           role="status"
           className={cx(
-            'lg-toast-pill lg-animate-toast-up pointer-events-auto inline-flex max-w-full items-center gap-2 px-3.5 py-2 text-xs',
+            'lg-toast-pill lg-animate-toast-down md:lg-animate-toast-up pointer-events-auto inline-flex max-w-full items-center gap-2 px-3.5 py-2 text-xs',
             item.title ? 'rounded-2xl' : 'rounded-full',
           )}
         >
