@@ -333,6 +333,8 @@ export interface PlanSnapshotState {
   fixedEvents: FixedEvent[];
   studyProfiles: Record<string, StudyProfile>;
   courseSlots: CourseSlot[];
+  /** Optional semester settings (termStartDate, periods, etc.) for atomic rollback of unified AI edits */
+  settings?: Settings;
 }
 
 export interface PlanSnapshot {
@@ -610,6 +612,26 @@ export interface TaskSplitSuggestion {
   rationale?: string;
 }
 
+export type ConstraintsPatch = Partial<
+  Pick<
+    Constraints,
+    | 'dailyStartTime'
+    | 'dailyEndTime'
+    | 'maxDailyMinutes'
+    | 'minBlockMinutes'
+    | 'maxBlockMinutes'
+    | 'breakMinutes'
+    | 'bufferRatio'
+    | 'enableExamBoost'
+  >
+>;
+
+export interface StudyNoteAnnotationItem {
+  titleHint?: string;
+  blockIndex?: number;
+  notes: string;
+}
+
 export type AdjustmentAction =
   | {
       type: 'add_unavailable';
@@ -669,7 +691,58 @@ export type AdjustmentAction =
       startTime: string;
       endTime: string;
       summary: string;
+    }
+  | {
+      type: 'update_term_start';
+      termStartDate: string;
+      alignToMonday?: boolean;
+      summary: string;
+    }
+  | {
+      type: 'update_periods';
+      periods: PeriodItem[];
+      summary: string;
+    }
+  | {
+      type: 'update_constraints';
+      patch: ConstraintsPatch;
+      summary: string;
+    }
+  | {
+      type: 'create_task';
+      title: string;
+      courseId?: string | null;
+      courseNameHint?: string | null;
+      deadline?: string | null;
+      estimatedMinutes: number;
+      splittable?: boolean;
+      priority?: TaskPriority;
+      timePreference?: TimePreference;
+      notes?: string;
+      subtasks?: TaskSplitItem[];
+      summary: string;
+    }
+  | {
+      type: 'annotate_study_notes';
+      courseId?: string | null;
+      courseName?: string | null;
+      items: StudyNoteAnnotationItem[];
+      summary: string;
     };
+
+/** Canonical alias for the unified 11-action AI Copilot command union */
+export type UnifiedAiAction = AdjustmentAction;
+
+export type AdjustmentPlanStatus =
+  | 'ready'
+  | 'need_clarification'
+  | 'unrecognized';
+
+export interface AiConversationTurn {
+  role: 'user' | 'assistant';
+  text: string;
+  hasImage?: boolean;
+}
 
 export interface AdjustmentPlan {
   understood: boolean;
@@ -677,4 +750,6 @@ export interface AdjustmentPlan {
   explanation: string;
   actions: AdjustmentAction[];
   validationErrors?: string[];
+  status?: AdjustmentPlanStatus;
+  questions?: string[];
 }
