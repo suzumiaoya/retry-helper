@@ -4,6 +4,7 @@ import {
   BookOpen,
   CalendarClock,
   CheckCircle2,
+  ChevronDown,
   HelpCircle,
   Layers,
   Merge,
@@ -96,6 +97,7 @@ export function StudyCardsView({
     (s) => s.remediateReduceTargetHours,
   );
   const remediateStartEarlier = useAppStore((s) => s.remediateStartEarlier);
+  const undoLastSnapshot = useAppStore((s) => s.undoLastSnapshot);
 
   const addCourse = useAppStore((s) => s.addCourse);
   const updateCourse = useAppStore((s) => s.updateCourse);
@@ -104,6 +106,7 @@ export function StudyCardsView({
 
   const [showEstimateHelp, setShowEstimateHelp] = useState(false);
   const [configCourseId, setConfigCourseId] = useState<string | null>(null);
+  const [expandedMobileIds, setExpandedMobileIds] = useState<string[]>([]);
   const [planPreview, setPlanPreview] = useState<PlanPreviewModalState | null>(
     null,
   );
@@ -119,9 +122,18 @@ export function StudyCardsView({
     null,
   );
 
+  const toggleMobileAccordion = (courseId: string) => {
+    setExpandedMobileIds((prev) =>
+      prev.includes(courseId)
+        ? prev.filter((id) => id !== courseId)
+        : [...prev, courseId],
+    );
+  };
+
+  // Compute gap reports and default sort: Has Gap first -> Days Until Exam ascending
   const courseReports = useMemo(() => {
     const now = new Date();
-    return courses.map((course) => {
+    const list = courses.map((course, originalIndex) => {
       const suggestedMinutes = getSuggestedTargetMinutes(
         course,
         courseSlots,
@@ -155,8 +167,36 @@ export function StudyCardsView({
         hasProfile: Boolean(existingProfile),
         suggestedMinutes,
         report,
+        originalIndex,
       };
     });
+
+    list.sort((a, b) => {
+      const aGap = Boolean(a.report.examDate && a.report.gapMinutes > 0);
+      const bGap = Boolean(b.report.examDate && b.report.gapMinutes > 0);
+      if (aGap !== bGap) return aGap ? -1 : 1;
+
+      const aDays =
+        a.report.examDate &&
+        a.report.daysUntilExam !== null &&
+        a.report.daysUntilExam >= 0
+          ? a.report.daysUntilExam
+          : Number.POSITIVE_INFINITY;
+      const bDays =
+        b.report.examDate &&
+        b.report.daysUntilExam !== null &&
+        b.report.daysUntilExam >= 0
+          ? b.report.daysUntilExam
+          : Number.POSITIVE_INFINITY;
+      if (aDays !== bDays) return aDays - bDays;
+
+      if (aGap && bGap && a.report.gapMinutes !== b.report.gapMinutes) {
+        return b.report.gapMinutes - a.report.gapMinutes;
+      }
+      return a.originalIndex - b.originalIndex;
+    });
+
+    return list;
   }, [
     courses,
     courseSlots,
@@ -173,9 +213,46 @@ export function StudyCardsView({
     [courseReports, configCourseId],
   );
 
-  const gapCount = courseReports.filter(
-    (item) => item.report.examDate && item.report.gapMinutes > 0,
-  ).length;
+  // Semester Study Overview KPI metrics
+  const overviewKpi = useMemo(() => {
+    let totalInvested = 0;
+    let totalRemaining = 0;
+    let gapCourses = 0;
+    let healthyExamCourses = 0;
+    let examCourses = 0;
+    let nearestExam: { courseName: string; days: number } | null = null;
+
+    for (const { course, report } of courseReports) {
+      totalInvested += report.investedMinutes;
+      totalRemaining += report.remainingMinutes;
+      if (report.examDate) {
+        examCourses += 1;
+        if (report.gapMinutes > 0) {
+          gapCourses += 1;
+        } else {
+          healthyExamCourses += 1;
+        }
+        if (report.daysUntilExam !== null && report.daysUntilExam >= 0) {
+          if (!nearestExam || report.daysUntilExam < nearestExam.days) {
+            nearestExam = {
+              courseName: course.name,
+              days: report.daysUntilExam,
+            };
+          }
+        }
+      }
+    }
+
+    return {
+      totalInvested,
+      totalRemaining,
+      gapCourses,
+      healthyExamCourses,
+      examCourses,
+      totalCourses: courseReports.length,
+      nearestExam,
+    };
+  }, [courseReports]);
 
   const handleOpenGeneratePlan = (course: Course) => {
     const preview = previewStudyTasks(course.id);
@@ -194,10 +271,38 @@ export function StudyCardsView({
       planPreview.tasksToCreate,
       planPreview.taskIdsToReplace,
     );
-    toast.success(
+    toast.withUndo(
       `已将《${planPreview.course.name}》的 ${planPreview.tasksToCreate.length} 个复习块加入任务池`,
+      () => {
+        const res = undoLastSnapshot();
+        if (res.ok) toast.info('已撤销复习计划生成');
+      },
     );
     setPlanPreview(null);
+  };
+
+  const handleRemediateDailyLimit = () => {
+    remediateIncreaseDailyLimit(60);
+    toast.withUndo('每日可用上限已提高 +1h，缺口已重算', () => {
+      const res = undoLastSnapshot();
+      if (res.ok) toast.info('已恢复每日可用上限');
+    });
+  };
+
+  const handleRemediateReduceTarget = (course: Course) => {
+    remediateReduceTargetHours(course.id, 4);
+    toast.withUndo(`《${course.name}》目标投入已下调 -4h`, () => {
+      const res = undoLastSnapshot();
+      if (res.ok) toast.info('已恢复目标投入');
+    });
+  };
+
+  const handleRemediateStartEarlier = (course: Course) => {
+    remediateStartEarlier(course.id, 2);
+    toast.withUndo(`《${course.name}》考前启动窗口已提前 2 周`, () => {
+      const res = undoLastSnapshot();
+      if (res.ok) toast.info('已恢复考前窗口');
+    });
   };
 
   const handleCreateCourse = () => {
@@ -232,12 +337,47 @@ export function StudyCardsView({
     }
   };
 
+  const renderRiskBadge = (
+    report: (typeof courseReports)[number]['report'],
+    compact = false,
+  ) => {
+    const hasGap = Boolean(report.examDate && report.gapMinutes > 0);
+    if (hasGap) {
+      const examText =
+        report.daysUntilExam !== null && report.daysUntilExam > 0
+          ? `距考${report.daysUntilExam}天`
+          : report.daysUntilExam === 0
+            ? '今日考'
+            : '已逾期';
+      return (
+        <GlassBadge variant="danger" dot={!compact}>
+          {examText} · 缺口 {formatHours(report.gapMinutes)}h
+        </GlassBadge>
+      );
+    }
+    if (report.examDate) {
+      if (report.daysUntilExam !== null && report.daysUntilExam >= 0) {
+        const examText =
+          report.daysUntilExam === 0
+            ? '今日考'
+            : `距考${report.daysUntilExam}天`;
+        return (
+          <GlassBadge variant="success">
+            {compact ? `${examText} · 健康` : `${examText} · 健康`}
+          </GlassBadge>
+        );
+      }
+      return <GlassBadge variant="default">考试已过</GlassBadge>;
+    }
+    return <GlassBadge variant="default">未设考试日</GlassBadge>;
+  };
+
   return (
-    <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-5 pb-24 md:pb-8">
+    <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-4 pb-24 md:gap-5 md:pb-8">
       {/* Clean Compact Header Row */}
-      <div className="flex flex-wrap items-center justify-between gap-3 px-1 pt-1">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <h1 className="text-xl font-bold tracking-tight lg-text-primary">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 px-0.5 pt-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <h1 className="text-lg font-bold tracking-tight lg-text-primary md:text-xl">
             学习规划
           </h1>
 
@@ -250,10 +390,11 @@ export function StudyCardsView({
               className="lg-btn lg-btn-ghost h-7 gap-1 px-2 text-xs lg-text-muted"
             >
               <HelpCircle className="h-3.5 w-3.5" />
-              <span>估算值说明</span>
+              <span className="hidden sm:inline">估算值说明</span>
+              <span className="sm:hidden">说明</span>
             </button>
             {showEstimateHelp && (
-              <div className="lg-popover lg-animate-scale absolute left-0 z-30 mt-1.5 w-80 p-3.5 text-xs leading-relaxed lg-text-secondary">
+              <div className="lg-popover lg-animate-scale absolute left-0 z-30 mt-1.5 w-80 max-w-[calc(100vw-32px)] p-3.5 text-xs leading-relaxed lg-text-secondary">
                 <div className="font-semibold lg-text-primary">
                   宏观覆盖与缺口估算规则
                 </div>
@@ -262,17 +403,11 @@ export function StudyCardsView({
                 </p>
                 <p className="mt-1 lg-text-muted">
                   「考前可用」与「缺口」均为基于当前每日上限与可用系数（
-                  {Math.round(constraints.availabilityRatio * 100)}%）的宏观估算值；处置操作均支持在顶栏一键撤销。
+                  {Math.round(constraints.availabilityRatio * 100)}%）的宏观估算值；处置操作均支持一键撤销。
                 </p>
               </div>
             )}
           </div>
-
-          {gapCount > 0 && (
-            <GlassBadge variant="danger" dot>
-              {gapCount} 门存在缺口
-            </GlassBadge>
-          )}
         </div>
 
         <div className="flex items-center gap-2">
@@ -290,6 +425,7 @@ export function StudyCardsView({
               size="sm"
               icon={<CalendarClock className="h-3.5 w-3.5" />}
               onClick={onNavigateToCalendar}
+              className="hidden sm:inline-flex"
             >
               前往日程排程
             </GlassButton>
@@ -297,7 +433,94 @@ export function StudyCardsView({
         </div>
       </div>
 
-      {/* Apple Health / macOS Tahoe Frosted Progress Cards */}
+      {/* Semester Study Overview KPI Strip */}
+      {courseReports.length > 0 && (
+        <div
+          aria-label="学期学习总览"
+          className="grid grid-cols-2 gap-2.5 md:grid-cols-4 md:gap-3"
+        >
+          <GlassCard padding="sm" className="flex flex-col justify-between">
+            <span className="text-[11px] font-medium lg-text-muted">
+              总已投入
+            </span>
+            <div className="mt-1 flex items-baseline gap-1">
+              <span className="text-lg font-bold tracking-tight tabular-nums text-emerald-600 md:text-xl dark:text-emerald-400">
+                {formatHours(overviewKpi.totalInvested)}
+              </span>
+              <span className="text-xs lg-text-muted">h</span>
+            </div>
+          </GlassCard>
+
+          <GlassCard padding="sm" className="flex flex-col justify-between">
+            <span className="text-[11px] font-medium lg-text-muted">
+              总剩余需求
+            </span>
+            <div className="mt-1 flex items-baseline gap-1">
+              <span className="text-lg font-bold tracking-tight tabular-nums text-indigo-600 md:text-xl dark:text-indigo-400">
+                {formatHours(overviewKpi.totalRemaining)}
+              </span>
+              <span className="text-xs lg-text-muted">h</span>
+            </div>
+          </GlassCard>
+
+          <GlassCard padding="sm" className="flex flex-col justify-between">
+            <span className="text-[11px] font-medium lg-text-muted">
+              最近考试
+            </span>
+            <div className="mt-1 truncate">
+              {overviewKpi.nearestExam ? (
+                <div className="flex items-baseline gap-1.5">
+                  <span
+                    className={`text-lg font-bold tracking-tight tabular-nums md:text-xl ${
+                      overviewKpi.nearestExam.days <= 7
+                        ? 'text-rose-600 dark:text-rose-400'
+                        : 'lg-text-primary'
+                    }`}
+                  >
+                    {overviewKpi.nearestExam.days === 0
+                      ? '今天'
+                      : `${overviewKpi.nearestExam.days}天`}
+                  </span>
+                  <span className="truncate text-xs font-medium lg-text-secondary">
+                    {overviewKpi.nearestExam.courseName}
+                  </span>
+                </div>
+              ) : (
+                <span className="text-sm font-medium lg-text-muted">
+                  暂未设定
+                </span>
+              )}
+            </div>
+          </GlassCard>
+
+          <GlassCard padding="sm" className="flex flex-col justify-between">
+            <span className="text-[11px] font-medium lg-text-muted">
+              覆盖健康度
+            </span>
+            <div className="mt-1 flex items-center gap-1.5">
+              {overviewKpi.gapCourses > 0 ? (
+                <>
+                  <AlertTriangle className="h-4 w-4 shrink-0 text-rose-500" />
+                  <span className="truncate text-sm font-bold text-rose-600 md:text-base dark:text-rose-400">
+                    {overviewKpi.gapCourses} 门存在缺口
+                  </span>
+                </>
+              ) : (
+                <>
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" />
+                  <span className="truncate text-sm font-bold text-emerald-600 md:text-base dark:text-emerald-400">
+                    {overviewKpi.examCourses > 0
+                      ? `${overviewKpi.healthyExamCourses}/${overviewKpi.examCourses} 门健康`
+                      : `${overviewKpi.totalCourses} 门平稳`}
+                  </span>
+                </>
+              )}
+            </div>
+          </GlassCard>
+        </div>
+      )}
+
+      {/* Course Study Cards (Desktop xl:grid-cols-3) & Compact Accordion Rows (Mobile < 768px) */}
       {courseReports.length === 0 ? (
         <GlassCard padding="lg" className="mx-auto max-w-lg text-center">
           <div className="flex flex-col items-center gap-3 py-8">
@@ -321,243 +544,410 @@ export function StudyCardsView({
           </div>
         </GlassCard>
       ) : (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 2xl:grid-cols-3">
-          {courseReports.map(({ course, profile, report }) => {
-            const masteryMinutes = report.targetMinutes * report.familiarityCoeff;
-            const totalTarget = Math.max(report.targetMinutes, 1);
-            const masteryPct = Math.min(
-              100,
-              Math.round((masteryMinutes / totalTarget) * 100),
-            );
-            const investedPct = Math.min(
-              Math.max(0, 100 - masteryPct),
-              Math.round((report.investedMinutes / totalTarget) * 100),
-            );
-            const totalProgressPct = Math.min(100, masteryPct + investedPct);
-            const hasGap = Boolean(report.examDate && report.gapMinutes > 0);
+        <>
+          {/* Mobile (< 768px): 78~84px Compact Accordion Progress Rows (5 courses fit in 1 viewport) */}
+          <section
+            aria-label="课程学习进度列表"
+            className="flex flex-col gap-2 md:hidden"
+          >
+            {courseReports.map(({ course, report }) => {
+              const masteryMinutes =
+                report.targetMinutes * report.familiarityCoeff;
+              const totalTarget = Math.max(report.targetMinutes, 1);
+              const masteryPct = Math.min(
+                100,
+                Math.round((masteryMinutes / totalTarget) * 100),
+              );
+              const investedPct = Math.min(
+                Math.max(0, 100 - masteryPct),
+                Math.round((report.investedMinutes / totalTarget) * 100),
+              );
+              const totalProgressPct = Math.min(100, masteryPct + investedPct);
+              const hasGap = Boolean(report.examDate && report.gapMinutes > 0);
+              const expanded = expandedMobileIds.includes(course.id);
 
-            return (
-              <GlassCard
-                key={course.id}
-                padding="lg"
-                className="flex flex-col justify-between gap-4"
-              >
-                <div className="space-y-4">
-                  {/* Top Row: Course Dot + Name + Exam Countdown Pill */}
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <span
-                        className="h-3.5 w-3.5 shrink-0 rounded-full shadow-sm ring-2 ring-white/75 dark:ring-white/25"
-                        style={{ backgroundColor: course.color }}
-                      />
-                      <div className="min-w-0">
-                        <h2 className="truncate text-[16px] font-semibold tracking-tight lg-text-primary">
+              return (
+                <GlassCard
+                  key={course.id}
+                  padding="none"
+                  className={`overflow-hidden transition-colors ${
+                    hasGap ? 'border-rose-400/45 dark:border-rose-400/35' : ''
+                  }`}
+                >
+                  {/* 78~84px Compact Accordion Trigger Row */}
+                  <button
+                    type="button"
+                    aria-expanded={expanded}
+                    onClick={() => toggleMobileAccordion(course.id)}
+                    className="flex min-h-[78px] w-full cursor-pointer flex-col justify-center gap-2 px-3.5 py-2.5 text-left"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span
+                          className="h-2.5 w-2.5 shrink-0 rounded-full"
+                          style={{ backgroundColor: course.color }}
+                        />
+                        <span className="truncate text-[14px] font-semibold tracking-tight lg-text-primary">
                           {course.name}
-                        </h2>
-                        <div className="mt-0.5 flex items-center gap-2 text-[11px] lg-text-muted">
-                          <span>目标 {formatHours(report.targetMinutes)}h</span>
-                          <span>·</span>
-                          <span>已排 {report.scheduledStudyBlocksCount} 块</span>
-                          {!profile.enabled && (
-                            <>
-                              <span>·</span>
-                              <span>未启用</span>
-                            </>
-                          )}
-                        </div>
+                        </span>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {renderRiskBadge(report, true)}
+                        <ChevronDown
+                          className={`h-4 w-4 lg-text-muted transition-transform duration-200 ${
+                            expanded ? 'rotate-180' : ''
+                          }`}
+                        />
                       </div>
                     </div>
 
-                    {report.examDate ? (
-                      <GlassBadge
-                        variant={
-                          report.daysUntilExam !== null &&
-                          report.daysUntilExam <= 7
-                            ? 'danger'
-                            : 'info'
-                        }
-                      >
-                        {report.daysUntilExam !== null &&
-                        report.daysUntilExam > 0
-                          ? `距考试 ${report.daysUntilExam} 天`
-                          : report.daysUntilExam === 0
-                            ? '今天考试'
-                            : '考试已过'}
-                      </GlassBadge>
-                    ) : (
-                      <GlassBadge variant="default">未设考试日</GlassBadge>
-                    )}
-                  </div>
-
-                  {/* Smooth Segmented Progress Bar (Mastery Offset + Completed Invested) */}
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between text-[11px] lg-text-muted">
-                      <span>
-                        掌握折抵 {Math.round(report.familiarityCoeff * 100)}% + 已投入
+                    <div className="flex items-center gap-2.5">
+                      <span className="shrink-0 text-[11.5px] font-semibold tabular-nums lg-text-secondary">
+                        剩 {formatHours(report.remainingMinutes)}h
                       </span>
-                      <span className="font-semibold tabular-nums lg-text-primary">
+                      <div className="flex h-2 flex-1 overflow-hidden rounded-full bg-slate-900/10 p-[1px] dark:bg-white/10">
+                        {masteryPct > 0 && (
+                          <div
+                            className="h-full rounded-l-full opacity-45"
+                            style={{
+                              width: `${masteryPct}%`,
+                              backgroundColor: course.color,
+                              borderTopRightRadius:
+                                investedPct === 0 ? '9999px' : '2px',
+                              borderBottomRightRadius:
+                                investedPct === 0 ? '9999px' : '2px',
+                            }}
+                          />
+                        )}
+                        {investedPct > 0 && (
+                          <div
+                            className="h-full"
+                            style={{
+                              width: `${investedPct}%`,
+                              backgroundColor: course.color,
+                              marginLeft: masteryPct > 0 ? '1.5px' : '0',
+                              borderTopLeftRadius:
+                                masteryPct === 0 ? '9999px' : '2px',
+                              borderBottomLeftRadius:
+                                masteryPct === 0 ? '9999px' : '2px',
+                              borderTopRightRadius: '9999px',
+                              borderBottomRightRadius: '9999px',
+                            }}
+                          />
+                        )}
+                      </div>
+                      <span className="w-8 shrink-0 text-right text-[11px] font-semibold tabular-nums lg-text-muted">
                         {totalProgressPct}%
                       </span>
                     </div>
-                    <div className="flex h-2.5 w-full overflow-hidden rounded-full bg-slate-900/10 p-[1.5px] dark:bg-white/10">
-                      {masteryPct > 0 && (
-                        <div
-                          className="h-full rounded-l-full opacity-45 transition-all duration-300"
-                          style={{
-                            width: `${masteryPct}%`,
-                            backgroundColor: course.color,
-                            borderTopRightRadius: investedPct === 0 ? '9999px' : '2px',
-                            borderBottomRightRadius: investedPct === 0 ? '9999px' : '2px',
-                          }}
-                          title={`熟悉度折抵 ${masteryPct}%`}
-                        />
+                  </button>
+
+                  {/* Expanded Drawer Content: Metrics + Remediation + Actions */}
+                  {expanded && (
+                    <div className="lg-divider space-y-3 border-t px-3.5 pt-3 pb-3.5">
+                      <div className="grid grid-cols-3 gap-2">
+                        <div className="lg-tile rounded-xl px-2.5 py-2">
+                          <div className="text-[10.5px] lg-text-muted">已投入</div>
+                          <div className="mt-0.5 text-sm font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
+                            {formatHours(report.investedMinutes)}h
+                          </div>
+                        </div>
+                        <div className="lg-tile rounded-xl px-2.5 py-2">
+                          <div className="text-[10.5px] lg-text-muted">剩余需求</div>
+                          <div className="mt-0.5 text-sm font-bold tabular-nums text-indigo-600 dark:text-indigo-400">
+                            {formatHours(report.remainingMinutes)}h
+                          </div>
+                        </div>
+                        <div className="lg-tile rounded-xl px-2.5 py-2">
+                          <div className="truncate text-[10.5px] lg-text-muted">
+                            考前可用(估)
+                          </div>
+                          <div className="mt-0.5 text-sm font-bold tabular-nums lg-text-primary">
+                            {report.examDate
+                              ? `${formatHours(report.availableMinutes)}h`
+                              : '—'}
+                          </div>
+                        </div>
+                      </div>
+
+                      {hasGap ? (
+                        <div className="space-y-2 rounded-xl border border-rose-400/35 bg-rose-500/10 p-2.5">
+                          <div className="flex items-center justify-between text-[11.5px] font-semibold text-rose-700 dark:text-rose-200">
+                            <span>
+                              缺口 {formatHours(report.gapMinutes)}h · 估算值
+                            </span>
+                            <span className="text-[10.5px] font-normal opacity-80">
+                              日上限 {(constraints.maxDailyMinutes / 60).toFixed(1)}h
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            <GlassButton
+                              size="xs"
+                              variant="secondary"
+                              icon={
+                                <TrendingUp className="h-3 w-3 text-rose-600 dark:text-rose-300" />
+                              }
+                              onClick={handleRemediateDailyLimit}
+                            >
+                              每日+1h
+                            </GlassButton>
+                            <GlassButton
+                              size="xs"
+                              variant="secondary"
+                              onClick={() => handleRemediateReduceTarget(course)}
+                            >
+                              目标-4h
+                            </GlassButton>
+                            <GlassButton
+                              size="xs"
+                              variant="secondary"
+                              onClick={() => handleRemediateStartEarlier(course)}
+                            >
+                              提前2周
+                            </GlassButton>
+                          </div>
+                        </div>
+                      ) : report.examDate ? (
+                        <div className="flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-300">
+                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                          <span>
+                            考前可用 {formatHours(report.availableMinutes)}h，预计可覆盖剩余需求
+                          </span>
+                        </div>
+                      ) : (
+                        <div className="text-xs lg-text-muted">
+                          目标 {formatHours(report.targetMinutes)}h · 已排{' '}
+                          {report.scheduledStudyBlocksCount} 块（点击配置设置考试日期）
+                        </div>
                       )}
-                      {investedPct > 0 && (
-                        <div
-                          className="h-full transition-all duration-300"
-                          style={{
-                            width: `${investedPct}%`,
-                            backgroundColor: course.color,
-                            marginLeft: masteryPct > 0 ? '2px' : '0',
-                            borderTopLeftRadius: masteryPct === 0 ? '9999px' : '2px',
-                            borderBottomLeftRadius: masteryPct === 0 ? '9999px' : '2px',
-                            borderTopRightRadius: '9999px',
-                            borderBottomRightRadius: '9999px',
-                          }}
-                          title={`已完成投入 ${investedPct}%`}
+
+                      <div className="flex items-center justify-between gap-2 pt-0.5">
+                        <GlassButton
+                          variant="ghost"
+                          size="sm"
+                          icon={<Settings2 className="h-3.5 w-3.5" />}
+                          onClick={() => setConfigCourseId(course.id)}
+                        >
+                          配置
+                        </GlassButton>
+                        <GlassButton
+                          variant="primary"
+                          size="sm"
+                          icon={<Sparkles className="h-3.5 w-3.5" />}
+                          onClick={() => handleOpenGeneratePlan(course)}
+                        >
+                          生成复习计划
+                        </GlassButton>
+                      </div>
+                    </div>
+                  )}
+                </GlassCard>
+              );
+            })}
+          </section>
+
+          {/* Desktop (>= 768px): xl:grid-cols-3 Three-Tier Hierarchy Cards */}
+          <div className="hidden gap-4 md:grid md:grid-cols-2 xl:grid-cols-3">
+            {courseReports.map(({ course, profile, report }) => {
+              const masteryMinutes =
+                report.targetMinutes * report.familiarityCoeff;
+              const totalTarget = Math.max(report.targetMinutes, 1);
+              const masteryPct = Math.min(
+                100,
+                Math.round((masteryMinutes / totalTarget) * 100),
+              );
+              const investedPct = Math.min(
+                Math.max(0, 100 - masteryPct),
+                Math.round((report.investedMinutes / totalTarget) * 100),
+              );
+              const totalProgressPct = Math.min(100, masteryPct + investedPct);
+              const hasGap = Boolean(report.examDate && report.gapMinutes > 0);
+
+              return (
+                <GlassCard
+                  key={course.id}
+                  padding="lg"
+                  className={`flex flex-col justify-between gap-4 ${
+                    hasGap ? 'border-rose-400/40 dark:border-rose-400/35' : ''
+                  }`}
+                >
+                  <div className="space-y-4">
+                    {/* Tier 1: Course Dot + Name + Merged Risk/Health Badge */}
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <span
+                          className="h-3.5 w-3.5 shrink-0 rounded-full shadow-sm ring-2 ring-white/75 dark:ring-white/25"
+                          style={{ backgroundColor: course.color }}
                         />
-                      )}
-                    </div>
-                  </div>
+                        <div className="min-w-0">
+                          <h2 className="truncate text-[16px] font-semibold tracking-tight lg-text-primary">
+                            {course.name}
+                          </h2>
+                          <div className="mt-0.5 flex items-center gap-1.5 text-[11px] lg-text-muted">
+                            <span>目标 {formatHours(report.targetMinutes)}h</span>
+                            <span>·</span>
+                            <span>已排 {report.scheduledStudyBlocksCount} 块</span>
+                            {!profile.enabled && (
+                              <>
+                                <span>·</span>
+                                <span>未启用</span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      </div>
 
-                  {/* 3 Crisp KPI Metrics */}
-                  <div className="grid grid-cols-3 gap-2 sm:gap-2.5">
-                    <div className="lg-tile rounded-2xl px-2.5 py-2 sm:px-3 sm:py-2.5">
-                      <div className="text-[11px] lg-text-muted">已投入</div>
-                      <div className="mt-0.5 text-base font-bold tracking-tight tabular-nums text-emerald-600 sm:text-lg dark:text-emerald-400">
-                        {formatHours(report.investedMinutes)}
-                        <span className="ml-0.5 text-xs font-normal lg-text-muted">
-                          h
-                        </span>
+                      <div className="shrink-0">
+                        {renderRiskBadge(report)}
                       </div>
                     </div>
 
-                    <div className="lg-tile rounded-2xl px-2.5 py-2 sm:px-3 sm:py-2.5">
-                      <div className="text-[11px] lg-text-muted">剩余需求</div>
-                      <div className="mt-0.5 text-base font-bold tracking-tight tabular-nums text-indigo-600 sm:text-lg dark:text-indigo-400">
-                        {formatHours(report.remainingMinutes)}
-                        <span className="ml-0.5 text-xs font-normal lg-text-muted">
-                          h
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="lg-tile rounded-2xl px-2.5 py-2 sm:px-3 sm:py-2.5">
-                      <div className="truncate text-[11px] lg-text-muted">
-                        <span className="sm:hidden">考前可用(估)</span>
-                        <span className="hidden sm:inline">考前可用 · 估算值</span>
-                      </div>
-                      <div className="mt-0.5 text-base font-bold tracking-tight tabular-nums lg-text-primary sm:text-lg">
-                        {report.examDate ? (
-                          <>
-                            {formatHours(report.availableMinutes)}
-                            <span className="ml-0.5 text-xs font-normal lg-text-muted">
+                    {/* Tier 2: Large Remaining Hours + Bold Dual-Segment Progress Bar */}
+                    <div className="space-y-2">
+                      <div className="flex items-end justify-between gap-2">
+                        <div>
+                          <div className="text-[11px] font-medium lg-text-muted">
+                            剩余学习需求
+                          </div>
+                          <div className="mt-0.5 flex items-baseline gap-1">
+                            <span className="text-2xl font-bold tracking-tight tabular-nums text-indigo-600 dark:text-indigo-400">
+                              {formatHours(report.remainingMinutes)}
+                            </span>
+                            <span className="text-xs font-medium lg-text-muted">
                               h
                             </span>
-                          </>
-                        ) : (
-                          <span className="text-sm font-medium lg-text-muted">
-                            —
-                          </span>
+                          </div>
+                        </div>
+
+                        <div className="text-right tabular-nums">
+                          <div className="text-[11px] lg-text-muted">
+                            已投入{' '}
+                            <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                              {formatHours(report.investedMinutes)}h
+                            </span>
+                          </div>
+                          <div className="mt-0.5 text-xs font-semibold lg-text-primary">
+                            覆盖进度 {totalProgressPct}%
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex h-3 w-full overflow-hidden rounded-full bg-slate-900/10 p-[2px] dark:bg-white/10">
+                        {masteryPct > 0 && (
+                          <div
+                            className="h-full rounded-l-full opacity-45 transition-all duration-300"
+                            style={{
+                              width: `${masteryPct}%`,
+                              backgroundColor: course.color,
+                              borderTopRightRadius:
+                                investedPct === 0 ? '9999px' : '2px',
+                              borderBottomRightRadius:
+                                investedPct === 0 ? '9999px' : '2px',
+                            }}
+                            title={`熟悉度折抵 ${masteryPct}%`}
+                          />
+                        )}
+                        {investedPct > 0 && (
+                          <div
+                            className="h-full transition-all duration-300"
+                            style={{
+                              width: `${investedPct}%`,
+                              backgroundColor: course.color,
+                              marginLeft: masteryPct > 0 ? '2px' : '0',
+                              borderTopLeftRadius:
+                                masteryPct === 0 ? '9999px' : '2px',
+                              borderBottomLeftRadius:
+                                masteryPct === 0 ? '9999px' : '2px',
+                              borderTopRightRadius: '9999px',
+                              borderBottomRightRadius: '9999px',
+                            }}
+                            title={`已完成投入 ${investedPct}%`}
+                          />
                         )}
                       </div>
                     </div>
+
+                    {/* Tier 3: Single Summary Line (Calm Healthy Copy, Compact Remediation for Gaps) */}
+                    {hasGap ? (
+                      <div className="space-y-2 rounded-2xl border border-rose-400/35 bg-rose-500/10 px-3 py-2.5">
+                        <div className="flex items-center justify-between gap-2 text-xs font-semibold text-rose-800 dark:text-rose-200">
+                          <span className="flex items-center gap-1.5 truncate">
+                            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
+                            <span className="truncate">
+                              考前可用 {formatHours(report.availableMinutes)}h · 缺口{' '}
+                              {formatHours(report.gapMinutes)}h (估)
+                            </span>
+                          </span>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <GlassButton
+                            size="xs"
+                            variant="secondary"
+                            icon={
+                              <TrendingUp className="h-3 w-3 text-rose-600 dark:text-rose-300" />
+                            }
+                            onClick={handleRemediateDailyLimit}
+                          >
+                            每日+1h
+                          </GlassButton>
+                          <GlassButton
+                            size="xs"
+                            variant="secondary"
+                            onClick={() => handleRemediateReduceTarget(course)}
+                          >
+                            目标-4h
+                          </GlassButton>
+                          <GlassButton
+                            size="xs"
+                            variant="secondary"
+                            onClick={() => handleRemediateStartEarlier(course)}
+                          >
+                            提前2周
+                          </GlassButton>
+                        </div>
+                      </div>
+                    ) : report.examDate ? (
+                      <div className="flex items-center gap-1.5 text-xs lg-text-secondary">
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                        <span className="truncate">
+                          考前可用 {formatHours(report.availableMinutes)}h (估) ·
+                          熟悉度折抵 {Math.round(report.familiarityCoeff * 100)}%
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="truncate text-xs lg-text-muted">
+                        熟悉度折抵 {Math.round(report.familiarityCoeff * 100)}% ·
+                        点击配置设置考试日期开启预警
+                      </div>
+                    )}
                   </div>
 
-                  {/* Tasteful Gap Remediation Strip OR Calm Coverage Status */}
-                  {hasGap ? (
-                    <div className="space-y-2.5 rounded-2xl border border-rose-400/40 bg-rose-500/12 px-3.5 py-3">
-                      <div className="flex items-center justify-between gap-2 text-xs font-semibold text-rose-800 dark:text-rose-200">
-                        <span className="flex items-center gap-1.5">
-                          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
-                          <span>
-                            缺口 {formatHours(report.gapMinutes)}h · 估算值
-                          </span>
-                        </span>
-                        <span className="text-[11px] font-normal opacity-80">
-                          每日上限 {(constraints.maxDailyMinutes / 60).toFixed(1)}h
-                        </span>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <GlassButton
-                          size="xs"
-                          variant="secondary"
-                          icon={<TrendingUp className="h-3 w-3 text-rose-600 dark:text-rose-300" />}
-                          onClick={() => {
-                            remediateIncreaseDailyLimit(60);
-                            toast.success('每日可用上限已提高 +1h，缺口已重算');
-                          }}
-                        >
-                          每日+1h
-                        </GlassButton>
-                        <GlassButton
-                          size="xs"
-                          variant="secondary"
-                          onClick={() => {
-                            remediateReduceTargetHours(course.id, 4);
-                            toast.success(
-                              `《${course.name}》目标投入已下调 -4h`,
-                            );
-                          }}
-                        >
-                          目标-4h
-                        </GlassButton>
-                        <GlassButton
-                          size="xs"
-                          variant="secondary"
-                          onClick={() => {
-                            remediateStartEarlier(course.id, 2);
-                            toast.success(
-                              `《${course.name}》考前启动窗口已提前 2 周`,
-                            );
-                          }}
-                        >
-                          提前2周
-                        </GlassButton>
-                      </div>
-                    </div>
-                  ) : report.examDate ? (
-                    <div className="flex items-center gap-2 rounded-2xl border border-emerald-400/35 bg-emerald-500/10 px-3.5 py-2 text-xs text-emerald-800 dark:text-emerald-200">
-                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                      <span>考前空档预计可覆盖剩余需求（估算值）</span>
-                    </div>
-                  ) : null}
-                </div>
-
-                {/* Calm Card Footer: Primary CTA + Subtle Config Button */}
-                <div className="lg-divider flex items-center justify-between gap-2 border-t pt-3.5">
-                  <GlassButton
-                    variant="ghost"
-                    size="sm"
-                    icon={<Settings2 className="h-3.5 w-3.5" />}
-                    onClick={() => setConfigCourseId(course.id)}
-                  >
-                    配置
-                  </GlassButton>
-                  <GlassButton
-                    variant="primary"
-                    size="sm"
-                    icon={<Sparkles className="h-3.5 w-3.5" />}
-                    onClick={() => handleOpenGeneratePlan(course)}
-                  >
-                    生成复习计划
-                  </GlassButton>
-                </div>
-              </GlassCard>
-            );
-          })}
-        </div>
+                  {/* Calm Card Footer: Primary CTA + Subtle Config Button */}
+                  <div className="lg-divider flex items-center justify-between gap-2 border-t pt-3">
+                    <GlassButton
+                      variant="ghost"
+                      size="sm"
+                      icon={<Settings2 className="h-3.5 w-3.5" />}
+                      onClick={() => setConfigCourseId(course.id)}
+                    >
+                      配置
+                    </GlassButton>
+                    <GlassButton
+                      variant="primary"
+                      size="sm"
+                      icon={<Sparkles className="h-3.5 w-3.5" />}
+                      onClick={() => handleOpenGeneratePlan(course)}
+                    >
+                      生成复习计划
+                    </GlassButton>
+                  </div>
+                </GlassCard>
+              );
+            })}
+          </div>
+        </>
       )}
 
       {/* Course Study Profile Config Modal (Clean On-Demand Sheet for the 5 Inputs) */}

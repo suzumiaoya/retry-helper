@@ -936,10 +936,15 @@ export function ConfirmDialog({
 }
 
 // ============================================================================
-// Toast System (Top-Center Compact Translucent Glass Pill — Max 2, 2.8s Auto)
+// Toast System (Compact Translucent Glass Pill — Max 2, Inline Undo Action)
 // ============================================================================
 
 export type ToastVariant = 'info' | 'success' | 'warning' | 'error';
+
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
 
 export interface ToastItem {
   id: string;
@@ -947,6 +952,7 @@ export interface ToastItem {
   title?: string;
   variant: ToastVariant;
   durationMs?: number;
+  action?: ToastAction;
 }
 
 export interface ToastInput {
@@ -954,13 +960,20 @@ export interface ToastInput {
   title?: string;
   variant?: ToastVariant;
   durationMs?: number;
+  action?: ToastAction;
 }
 
 type ToastListener = () => void;
 
+interface ToastTimerEntry {
+  timer: ReturnType<typeof setTimeout> | null;
+  startedAt: number;
+  remainingMs: number;
+}
+
 const toastListeners = new Set<ToastListener>();
 let toastList: ToastItem[] = [];
-const toastTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const toastTimers = new Map<string, ToastTimerEntry>();
 let toastCounter = 0;
 
 function emitToastChange() {
@@ -978,12 +991,46 @@ function getToastSnapshot(): ToastItem[] {
   return toastList;
 }
 
-export function dismissToast(id: string): void {
-  const timer = toastTimers.get(id);
-  if (timer) {
-    clearTimeout(timer);
-    toastTimers.delete(id);
+function scheduleToastTimer(id: string, durationMs: number): void {
+  const existing = toastTimers.get(id);
+  if (existing?.timer) {
+    clearTimeout(existing.timer);
   }
+  if (durationMs <= 0) {
+    toastTimers.delete(id);
+    return;
+  }
+  const timer = setTimeout(() => {
+    dismissToast(id);
+  }, durationMs);
+  toastTimers.set(id, {
+    timer,
+    startedAt: Date.now(),
+    remainingMs: durationMs,
+  });
+}
+
+function pauseToastTimer(id: string): void {
+  const entry = toastTimers.get(id);
+  if (!entry || !entry.timer) return;
+  clearTimeout(entry.timer);
+  const elapsed = Date.now() - entry.startedAt;
+  entry.timer = null;
+  entry.remainingMs = Math.max(600, entry.remainingMs - elapsed);
+}
+
+function resumeToastTimer(id: string): void {
+  const entry = toastTimers.get(id);
+  if (!entry || entry.timer) return;
+  scheduleToastTimer(id, entry.remainingMs);
+}
+
+export function dismissToast(id: string): void {
+  const entry = toastTimers.get(id);
+  if (entry?.timer) {
+    clearTimeout(entry.timer);
+  }
+  toastTimers.delete(id);
   const next = toastList.filter((item) => item.id !== id);
   if (next.length !== toastList.length) {
     toastList = next;
@@ -992,7 +1039,9 @@ export function dismissToast(id: string): void {
 }
 
 export function clearAllToasts(): void {
-  toastTimers.forEach((timer) => clearTimeout(timer));
+  toastTimers.forEach((entry) => {
+    if (entry.timer) clearTimeout(entry.timer);
+  });
   toastTimers.clear();
   if (toastList.length > 0) {
     toastList = [];
@@ -1004,32 +1053,31 @@ export function pushToast(input: ToastInput | string): string {
   const normalized: ToastInput =
     typeof input === 'string' ? { message: input } : input;
   const id = `lg-toast-${++toastCounter}`;
-  const durationMs = normalized.durationMs ?? 2800;
+  const defaultDuration = normalized.action ? 4200 : 2800;
+  const durationMs = normalized.durationMs ?? defaultDuration;
   const item: ToastItem = {
     id,
     message: normalized.message,
     title: normalized.title,
     variant: normalized.variant ?? 'info',
     durationMs,
+    action: normalized.action,
   };
 
-  // Keep at most 2 visible toasts so top-center remains calm and unobtrusive
+  // Keep at most 2 visible toasts so notifications remain calm and unobtrusive
   const evicted = toastList.slice(0, Math.max(0, toastList.length - 1));
   for (const old of evicted) {
-    const oldTimer = toastTimers.get(old.id);
-    if (oldTimer) {
-      clearTimeout(oldTimer);
-      toastTimers.delete(old.id);
+    const oldEntry = toastTimers.get(old.id);
+    if (oldEntry?.timer) {
+      clearTimeout(oldEntry.timer);
     }
+    toastTimers.delete(old.id);
   }
   toastList = [...toastList.slice(-1), item];
   emitToastChange();
 
   if (durationMs > 0) {
-    const timer = setTimeout(() => {
-      dismissToast(id);
-    }, durationMs);
-    toastTimers.set(id, timer);
+    scheduleToastTimer(id, durationMs);
   }
 
   return id;
@@ -1046,6 +1094,26 @@ export const toast = {
     pushToast({ message, title, variant: 'warning', durationMs: durationMs ?? 2800 }),
   error: (message: string, title?: string, durationMs?: number) =>
     pushToast({ message, title, variant: 'error', durationMs: durationMs ?? 3600 }),
+  withUndo: (
+    message: string,
+    onUndo: () => void,
+    options?: {
+      title?: string;
+      variant?: ToastVariant;
+      durationMs?: number;
+      actionLabel?: string;
+    },
+  ) =>
+    pushToast({
+      message,
+      title: options?.title,
+      variant: options?.variant ?? 'success',
+      durationMs: options?.durationMs ?? 4200,
+      action: {
+        label: options?.actionLabel ?? '撤销',
+        onClick: onUndo,
+      },
+    }),
   dismiss: dismissToast,
   clear: clearAllToasts,
 };
@@ -1105,9 +1173,11 @@ export function ToastContainer({
 
   return createPortal(
     <div
+      role="region"
+      aria-label="通知提示"
       aria-live="polite"
       className={cx(
-        'pointer-events-none fixed inset-x-3 top-[60px] z-[60] flex flex-col items-center gap-2 md:inset-x-auto md:top-auto md:right-4 md:bottom-[64px] md:max-w-sm md:flex-col-reverse md:items-end',
+        'pointer-events-none fixed inset-x-3 top-[60px] z-[60] flex flex-col items-center gap-2 md:inset-x-auto md:top-auto md:right-4 md:bottom-4 md:max-w-sm md:flex-col-reverse md:items-end',
         className,
       )}
     >
@@ -1115,9 +1185,23 @@ export function ToastContainer({
         <div
           key={item.id}
           role="status"
+          onPointerEnter={(e) => {
+            if (e.pointerType === 'mouse') pauseToastTimer(item.id);
+          }}
+          onPointerLeave={(e) => {
+            if (e.pointerType === 'mouse') resumeToastTimer(item.id);
+          }}
+          onFocusCapture={() => pauseToastTimer(item.id)}
+          onBlurCapture={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              resumeToastTimer(item.id);
+            }
+          }}
           className={cx(
             'lg-toast-pill lg-animate-toast-down md:lg-animate-toast-up pointer-events-auto inline-flex max-w-full items-center gap-2 px-3.5 py-2 text-xs',
-            item.title ? 'rounded-2xl' : 'rounded-full',
+            item.title || item.message.length > 26
+              ? 'rounded-2xl'
+              : 'rounded-full',
           )}
         >
           <span>{TOAST_ICON[item.variant]}</span>
@@ -1131,6 +1215,19 @@ export function ToastContainer({
               {item.message}
             </div>
           </div>
+          {item.action && (
+            <button
+              type="button"
+              onClick={() => {
+                const actionFn = item.action?.onClick;
+                handleDismiss(item.id);
+                actionFn?.();
+              }}
+              className="shrink-0 cursor-pointer rounded-full bg-[#007AFF]/12 px-2.5 py-0.5 text-[11px] font-semibold text-[#0066D6] transition-colors hover:bg-[#007AFF]/20 dark:bg-[#0A84FF]/22 dark:text-[#66B2FF] dark:hover:bg-[#0A84FF]/32"
+            >
+              {item.action.label}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => handleDismiss(item.id)}

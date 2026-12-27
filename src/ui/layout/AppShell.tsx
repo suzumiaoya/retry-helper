@@ -4,6 +4,7 @@ import {
   BookOpen,
   CalendarDays,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Contrast,
@@ -21,6 +22,7 @@ import {
   Sparkles,
   Sun,
   Undo2,
+  Wand2,
 } from 'lucide-react';
 import {
   getDateForWeekAndDay,
@@ -118,8 +120,10 @@ export function AppShell() {
   const [importOpen, setImportOpen] = useState(false);
   const [constraintsOpen, setConstraintsOpen] = useState(false);
   const [taskDrawerOpen, setTaskDrawerOpen] = useState(false);
+  const [tabletSidebarOpen, setTabletSidebarOpen] = useState(false);
   const [demoConfirmOpen, setDemoConfirmOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [weekPickerOpen, setWeekPickerOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1280 : true,
   );
@@ -133,8 +137,17 @@ export function AppShell() {
     );
   };
 
+  const handleToggleWorkbenchSidebar = () => {
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+      setTabletSidebarOpen((v) => !v);
+      return;
+    }
+    setSidebarOpen((v) => !v);
+  };
+
   const desktopMoreMenuRef = useRef<HTMLDivElement>(null);
   const mobileMoreMenuRef = useRef<HTMLDivElement>(null);
+  const mobileWeekPickerRef = useRef<HTMLDivElement>(null);
   const navTrackRef = useRef<HTMLDivElement>(null);
   const navThumbRef = useRef<HTMLSpanElement>(null);
   const tabButtonRefs = useRef<Record<ActiveTab, HTMLButtonElement | null>>({
@@ -183,20 +196,30 @@ export function AppShell() {
     setSelectedWeek(derivedCurrentWeek);
   }, [derivedCurrentWeek]);
 
-  // Close "more" popover on outside click or Escape
+  // Close "more" popover and mobile week picker on outside click or Escape
   useEffect(() => {
-    if (!moreMenuOpen) return;
+    if (!moreMenuOpen && !weekPickerOpen) return;
     const handlePointerDown = (e: MouseEvent) => {
       const target = e.target as Node;
-      const inDesktop = desktopMoreMenuRef.current?.contains(target) ?? false;
-      const inMobile = mobileMoreMenuRef.current?.contains(target) ?? false;
-      if (!inDesktop && !inMobile) {
-        setMoreMenuOpen(false);
+      if (moreMenuOpen) {
+        const inDesktop = desktopMoreMenuRef.current?.contains(target) ?? false;
+        const inMobile = mobileMoreMenuRef.current?.contains(target) ?? false;
+        if (!inDesktop && !inMobile) {
+          setMoreMenuOpen(false);
+        }
+      }
+      if (weekPickerOpen) {
+        const inWeekPicker =
+          mobileWeekPickerRef.current?.contains(target) ?? false;
+        if (!inWeekPicker) {
+          setWeekPickerOpen(false);
+        }
       }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setMoreMenuOpen(false);
+        setWeekPickerOpen(false);
       }
     };
     window.addEventListener('mousedown', handlePointerDown);
@@ -205,7 +228,7 @@ export function AppShell() {
       window.removeEventListener('mousedown', handlePointerDown);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [moreMenuOpen]);
+  }, [moreMenuOpen, weekPickerOpen]);
 
   const { weekMonthLabel, weekRangeLabel } = useMemo(() => {
     try {
@@ -502,6 +525,31 @@ export function AppShell() {
       <button
         type="button"
         role="menuitem"
+        disabled={snapshots.length === 0}
+        onClick={() => {
+          setMoreMenuOpen(false);
+          handleUndo();
+        }}
+        className="lg-menu-item disabled:cursor-not-allowed disabled:opacity-45"
+      >
+        <span className="flex items-center gap-2.5">
+          <Undo2 className="h-4 w-4 text-[#007AFF] dark:text-[#0A84FF]" />
+          <span>撤销上一步</span>
+        </span>
+        {snapshots.length > 0 ? (
+          <span className="rounded-full bg-[#007AFF]/14 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[#0066D6] dark:bg-[#0A84FF]/24 dark:text-[#66B2FF]">
+            {snapshots.length}
+          </span>
+        ) : (
+          <span className="text-[11px] lg-text-muted">无记录</span>
+        )}
+      </button>
+
+      <div className="lg-divider my-1.5 border-t" />
+
+      <button
+        type="button"
+        role="menuitem"
         onClick={() => {
           setMoreMenuOpen(false);
           setImportOpen(true);
@@ -713,45 +761,95 @@ export function AppShell() {
         </div>
       )}
 
-      {/* iOS 26 Mobile Top Floating Liquid Glass Bar (< 768px) */}
+      {/* iOS 26 Mobile Top Floating Liquid Glass Bar (< 768px): 4 Large h-8 Touch Controls */}
       <header className="lg-mobile-header pointer-events-none fixed inset-x-0 z-30 md:hidden">
         <LiquidGlassSurface
           radius="pill"
-          className="pointer-events-auto h-[44px] w-full"
-          contentClassName="justify-between gap-1.5 px-2.5"
+          className="pointer-events-auto h-[46px] w-full"
+          contentClassName="justify-between gap-2 px-2.5"
         >
-          {/* Left: Compact Week Navigator on Calendar, or Brand on other tabs */}
+          {/* Left: Week Selector Popover (第X周 ▾) + 今 on Calendar, or Brand on other tabs */}
           {isCalendarTab ? (
-            <div className="flex min-w-0 items-center gap-0.5">
-              <button
-                type="button"
-                aria-label="上一周"
-                disabled={selectedWeek <= 1}
-                onClick={() => setSelectedWeek((w) => Math.max(1, w - 1))}
-                className="lg-btn lg-btn-ghost h-7 w-7 shrink-0 p-0"
-              >
-                <ChevronLeft className="h-4 w-4" />
-              </button>
-              <span className="shrink-0 px-0.5 text-[13px] font-semibold tracking-tight whitespace-nowrap tabular-nums lg-text-primary">
-                第{selectedWeek}周
-              </span>
-              <button
-                type="button"
-                aria-label="下一周"
-                disabled={selectedWeek >= 30}
-                onClick={() => setSelectedWeek((w) => Math.min(30, w + 1))}
-                className="lg-btn lg-btn-ghost h-7 w-7 shrink-0 p-0"
-              >
-                <ChevronRight className="h-4 w-4" />
-              </button>
+            <div className="flex min-w-0 items-center gap-1.5">
+              <div ref={mobileWeekPickerRef} className="relative">
+                <button
+                  type="button"
+                  aria-label="选择周次"
+                  aria-expanded={weekPickerOpen}
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    setWeekPickerOpen((v) => !v);
+                  }}
+                  className="lg-btn lg-btn-ghost h-8 shrink-0 gap-1 px-2.5 text-[13px] font-semibold tracking-tight whitespace-nowrap tabular-nums lg-text-primary"
+                >
+                  <span>第{selectedWeek}周</span>
+                  <ChevronDown
+                    className={`h-3.5 w-3.5 opacity-75 transition-transform duration-150 ${
+                      weekPickerOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+
+                {weekPickerOpen && (
+                  <div
+                    role="dialog"
+                    aria-label="选择周次"
+                    className="lg-popover lg-animate-scale absolute left-0 top-full z-50 mt-2.5 w-[264px] max-w-[calc(100vw-24px)] p-3"
+                  >
+                    <div className="mb-2 flex items-center justify-between px-0.5">
+                      <span className="text-xs font-semibold lg-text-primary">
+                        切换周次
+                      </span>
+                      <span className="text-[11px] tabular-nums lg-text-muted">
+                        当前第 {derivedCurrentWeek} 周
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-5 gap-1.5">
+                      {Array.from({ length: 20 }, (_, i) => i + 1).map((w) => {
+                        const isSelected = w === selectedWeek;
+                        const isCurrent = w === derivedCurrentWeek;
+                        return (
+                          <button
+                            key={w}
+                            type="button"
+                            onClick={() => {
+                              setSelectedWeek(w);
+                              setWeekPickerOpen(false);
+                            }}
+                            aria-label={`第 ${w} 周`}
+                            aria-pressed={isSelected}
+                            className={`relative flex h-8 cursor-pointer items-center justify-center rounded-xl text-xs font-semibold tabular-nums transition-all ${
+                              isSelected
+                                ? 'bg-[#007AFF] text-white shadow-[0_2px_8px_rgba(0,122,255,0.4)] dark:bg-[#0A84FF]'
+                                : isCurrent
+                                  ? 'border border-[#007AFF]/45 bg-[#007AFF]/10 text-[#0066D6] dark:border-[#0A84FF]/50 dark:bg-[#0A84FF]/18 dark:text-[#66B2FF]'
+                                  : 'bg-black/[0.04] lg-text-primary hover:bg-black/[0.08] dark:bg-white/[0.06] dark:hover:bg-white/[0.12]'
+                            }`}
+                          >
+                            {w}
+                            {isCurrent && !isSelected && (
+                              <span
+                                aria-hidden="true"
+                                className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-[#FF3B30] dark:bg-[#FF453A]"
+                              />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+
               <button
                 type="button"
                 onClick={() => {
+                  setWeekPickerOpen(false);
                   setSelectedWeek(derivedCurrentWeek);
                   window.dispatchEvent(new CustomEvent('smart-schedule:jump-today'));
                 }}
                 aria-label="回到今天"
-                className={`lg-btn ml-0.5 h-6 shrink-0 px-2 text-[11px] font-semibold ${
+                className={`lg-btn h-8 shrink-0 px-3 text-[12px] font-semibold ${
                   selectedWeek === derivedCurrentWeek
                     ? 'lg-btn-ghost lg-text-secondary'
                     : 'lg-btn-secondary'
@@ -764,7 +862,7 @@ export function AppShell() {
             <button
               type="button"
               onClick={() => setActiveTab('calendar')}
-              className="flex min-w-0 cursor-pointer items-center gap-2"
+              className="flex min-w-0 cursor-pointer items-center gap-2 pl-0.5"
             >
               <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#007AFF] text-white shadow-[inset_0_1px_0.5px_rgba(255,255,255,0.5),0_2px_8px_rgba(0,122,255,0.4)] dark:bg-[#0A84FF]">
                 <CalendarDays className="h-3.5 w-3.5" />
@@ -775,10 +873,10 @@ export function AppShell() {
             </button>
           )}
 
-          {/* Right: Compact 排程 + 撤销 + ··· */}
-          <div className="flex shrink-0 items-center gap-1">
+          {/* Right: 2 Large h-8 Touch Targets (排程 + ···) */}
+          <div className="flex shrink-0 items-center gap-1.5">
             <GlassButton
-              size="xs"
+              size="sm"
               variant="primary"
               icon={
                 pendingPlan ? (
@@ -787,11 +885,11 @@ export function AppShell() {
                     <span className="relative inline-flex h-2 w-2 rounded-full bg-white" />
                   </span>
                 ) : (
-                  <Sparkles className="h-3 w-3" />
+                  <Wand2 className="h-3.5 w-3.5" />
                 )
               }
               onClick={handlePlanButtonClick}
-              className={`h-7 px-2.5 text-[11px] ${
+              className={`h-8 px-3 text-[12px] ${
                 pendingPlan
                   ? 'shadow-[0_0_16px_-2px_rgba(0,122,255,0.65)]'
                   : ''
@@ -800,36 +898,25 @@ export function AppShell() {
               {pendingPlan ? '待确认' : '排程'}
             </GlassButton>
 
-            <button
-              type="button"
-              disabled={snapshots.length === 0}
-              onClick={handleUndo}
-              title={
-                snapshots.length > 0
-                  ? `撤销上一步（可撤销 ${snapshots.length} 步）`
-                  : '撤销上一步'
-              }
-              aria-label="撤销上一步"
-              className="lg-btn lg-btn-ghost relative h-7 w-7 shrink-0 p-0"
-            >
-              <Undo2 className="h-3.5 w-3.5" />
-              {snapshots.length > 0 && (
-                <span className="absolute -top-0.5 -right-0.5 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-[#007AFF] px-0.5 text-[8.5px] font-bold text-white shadow-xs dark:bg-[#0A84FF]">
-                  {snapshots.length}
-                </span>
-              )}
-            </button>
-
             <div ref={mobileMoreMenuRef} className="relative">
               <button
                 type="button"
                 aria-label="更多操作"
                 aria-expanded={moreMenuOpen}
                 aria-haspopup="menu"
-                onClick={() => setMoreMenuOpen((v) => !v)}
-                className="lg-btn lg-btn-ghost h-7 w-7 shrink-0 p-0"
+                onClick={() => {
+                  setWeekPickerOpen(false);
+                  setMoreMenuOpen((v) => !v);
+                }}
+                className="lg-btn lg-btn-ghost relative h-8 w-8 shrink-0 p-0"
               >
                 <MoreHorizontal className="h-4 w-4" />
+                {llmConfig.replayMode && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-[#FF9500]"
+                  />
+                )}
               </button>
               {moreMenuOpen && renderMoreMenuPopover()}
             </div>
@@ -858,12 +945,22 @@ export function AppShell() {
             {isCalendarTab && (
               <button
                 type="button"
-                aria-label={sidebarOpen ? '收起日历侧栏' : '展开日历侧栏'}
-                aria-pressed={sidebarOpen}
-                title={sidebarOpen ? '收起日历侧栏' : '展开日历侧栏'}
-                onClick={() => setSidebarOpen((v) => !v)}
-                className={`lg-btn hidden h-7 w-7 shrink-0 p-0 lg:inline-flex ${
-                  sidebarOpen ? 'lg-btn-secondary' : 'lg-btn-ghost'
+                aria-label={
+                  sidebarOpen || tabletSidebarOpen
+                    ? '收起工作台侧栏'
+                    : '展开工作台侧栏'
+                }
+                aria-pressed={sidebarOpen || tabletSidebarOpen}
+                title={
+                  sidebarOpen || tabletSidebarOpen
+                    ? '收起工作台侧栏'
+                    : '展开工作台侧栏'
+                }
+                onClick={handleToggleWorkbenchSidebar}
+                className={`lg-btn inline-flex h-7 w-7 shrink-0 p-0 ${
+                  sidebarOpen || tabletSidebarOpen
+                    ? 'lg-btn-secondary'
+                    : 'lg-btn-ghost'
                 }`}
               >
                 <PanelLeft className="h-3.5 w-3.5" />
@@ -887,7 +984,7 @@ export function AppShell() {
                 >
                   第 {selectedWeek} 周
                   {weekMonthLabel && (
-                    <span className="ml-1 font-medium lg-text-secondary">
+                    <span className="ml-1 hidden font-medium lg-text-secondary lg:inline">
                       · {weekMonthLabel}
                     </span>
                   )}
@@ -972,12 +1069,31 @@ export function AppShell() {
             </div>
           </LiquidGlassSurface>
 
-          {/* Right Floating Liquid Glass Island: 排程 + 撤销 + ··· */}
+          {/* Right Floating Liquid Glass Island: AI · ⌘K + 排程 + 撤销 + ··· */}
           <LiquidGlassSurface
             radius="pill"
             className="pointer-events-auto h-[44px] shrink-0 justify-self-end"
             contentClassName="gap-1.5 px-2"
           >
+            {/* 0. Unified AI Copilot Trigger (AI · ⌘K) */}
+            <button
+              type="button"
+              onClick={() =>
+                window.dispatchEvent(
+                  new CustomEvent('smart-schedule:open-ai-copilot'),
+                )
+              }
+              title="打开统一 AI Copilot（⌘K / Ctrl+K）"
+              aria-label="打开统一 AI Copilot"
+              className="lg-btn lg-btn-secondary h-8 shrink-0 gap-1.5 px-2.5 text-xs font-semibold"
+            >
+              <Sparkles className="h-3.5 w-3.5 text-[#007AFF] dark:text-[#66B2FF]" />
+              <span>AI</span>
+              <kbd className="hidden rounded border border-black/10 bg-black/[0.05] px-1 py-0.2 font-sans text-[10px] font-semibold lg-text-muted lg:inline dark:border-white/15 dark:bg-white/[0.10]">
+                ⌘K
+              </kbd>
+            </button>
+
             {/* 1. Crisp Apple Blue Primary Button: 排程 / 待确认方案 */}
             <GlassButton
               size="sm"
@@ -989,7 +1105,7 @@ export function AppShell() {
                     <span className="relative inline-flex h-2 w-2 rounded-full bg-white" />
                   </span>
                 ) : (
-                  <Sparkles className="h-3.5 w-3.5" />
+                  <Wand2 className="h-3.5 w-3.5" />
                 )
               }
               onClick={handlePlanButtonClick}
@@ -1029,7 +1145,7 @@ export function AppShell() {
                 type="button"
                 onClick={() => setActiveTab('settings')}
                 title="回放模式已开启（离线零网络请求），点击查看设置"
-                className="lg-badge lg-badge-default hidden h-6 cursor-pointer items-center gap-1.5 px-2 text-[11px] sm:inline-flex"
+                className="lg-badge lg-badge-default hidden h-6 cursor-pointer items-center gap-1.5 px-2 text-[11px] xl:inline-flex"
               >
                 <span className="h-1.5 w-1.5 rounded-full bg-[#FF9500]" />
                 <span>回放</span>
@@ -1121,6 +1237,8 @@ export function AppShell() {
                 hiddenCourseIds={hiddenCourseIds}
                 onToggleCourseVisibility={handleToggleCourseVisibility}
                 onResetCourseVisibility={() => setHiddenCourseIds([])}
+                onOpenTasksDrawer={() => setTaskDrawerOpen(true)}
+                onTriggerSchedule={handlePlanButtonClick}
               />
             )}
 
@@ -1133,32 +1251,6 @@ export function AppShell() {
               sidebarOpen={sidebarOpen}
               hiddenCourseIds={hiddenCourseIds}
             />
-
-            {/* Bottom-Right Floating Liquid Glass Pill to Open Spacious Task Drawer (Desktop >= 768px only) */}
-            <LiquidGlassSurface
-              as="button"
-              type="button"
-              variant="spotlight"
-              radius="pill"
-              onClick={() => setTaskDrawerOpen(true)}
-              title="打开任务侧栏"
-              className="fixed right-6 bottom-5 z-30 hidden h-[42px] cursor-pointer md:block"
-              contentClassName="gap-2 px-3.5 text-xs font-semibold lg-text-primary"
-            >
-              <ListTodo className="h-3.5 w-3.5 text-[#007AFF] dark:text-[#0A84FF]" />
-              <span>任务</span>
-              {activeTaskCount > 0 && (
-                <span
-                  className={`inline-flex h-4 min-w-[18px] items-center justify-center rounded-full px-1 text-[10px] font-bold ${
-                    overdueCount > 0
-                      ? 'bg-[#FF3B30] text-white'
-                      : 'bg-[#007AFF]/14 text-[#0066D6] dark:bg-[#0A84FF]/25 dark:text-[#66B2FF]'
-                  }`}
-                >
-                  {activeTaskCount}
-                </span>
-              )}
-            </LiquidGlassSurface>
           </div>
         )}
 
@@ -1224,7 +1316,7 @@ export function AppShell() {
                   onClick={() => setActiveTab(item.id)}
                   className={`relative z-10 flex h-full cursor-pointer flex-col items-center justify-center gap-0.5 rounded-full transition-colors duration-150 ${
                     active
-                      ? 'font-semibold text-[#007AFF] dark:text-[#66B2FF]'
+                      ? 'lg-mobile-tab-active font-semibold'
                       : 'font-medium lg-text-secondary'
                   }`}
                 >
@@ -1252,6 +1344,36 @@ export function AppShell() {
         </LiquidGlassSurface>
       </div>
 
+      {/* Tablet Dual-Mode Workbench Drawer (768~1023px via PanelLeft) */}
+      <GlassDrawer
+        open={tabletSidebarOpen}
+        onClose={() => setTabletSidebarOpen(false)}
+        side="right"
+        widthClass="w-full max-w-[340px]"
+        title="工作台侧栏"
+        subtitle="待排任务队列、迷你月历与课程显示过滤"
+      >
+        <CalendarSidebar
+          embedded
+          selectedWeek={selectedWeek}
+          onSelectWeek={(w) => {
+            setSelectedWeek(w);
+            setTabletSidebarOpen(false);
+          }}
+          hiddenCourseIds={hiddenCourseIds}
+          onToggleCourseVisibility={handleToggleCourseVisibility}
+          onResetCourseVisibility={() => setHiddenCourseIds([])}
+          onOpenTasksDrawer={() => {
+            setTabletSidebarOpen(false);
+            setTaskDrawerOpen(true);
+          }}
+          onTriggerSchedule={() => {
+            setTabletSidebarOpen(false);
+            handlePlanButtonClick();
+          }}
+        />
+      </GlassDrawer>
+
       {/* Spacious On-Demand Task Drawer (440px) */}
       <GlassDrawer
         open={taskDrawerOpen}
@@ -1271,7 +1393,10 @@ export function AppShell() {
       </GlassDrawer>
 
       {/* Global Overlays */}
-      <AiAdjustmentBar onApplied={() => setActiveTab('calendar')} />
+      <AiAdjustmentBar
+        onApplied={() => setActiveTab('calendar')}
+        hideMobileFab={activeTab === 'study' || activeTab === 'settings'}
+      />
       <PendingPlanModal onOpenConstraints={() => setConstraintsOpen(true)} />
       <ImportWizardModal
         open={importOpen}

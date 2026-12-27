@@ -449,14 +449,31 @@ export function PendingPlanModal({
       return;
     }
 
+    const triggerUndoFromToast = () => {
+      const undoRes = useAppStore.getState().undoLastSnapshot();
+      if (undoRes.ok) {
+        toast.info(
+          undoRes.triggerAction
+            ? `已撤销：${undoRes.triggerAction}`
+            : '已回滚上次 AI 复合变更'
+        );
+      } else {
+        toast.info(undoRes.error ?? '暂无可撤销操作');
+      }
+    };
+
     const hasRescheduleModal = Boolean(useAppStore.getState().pendingPlan);
     if (hasRescheduleModal) {
-      toast.info(
-        `已原子应用 ${chosenActions.length} 项变更（支持一键撤销），请核对局部重排预览`
+      toast.withUndo(
+        `已原子应用 ${chosenActions.length} 项变更，请核对局部重排预览`,
+        triggerUndoFromToast,
+        { variant: 'info', durationMs: 4200 }
       );
     } else {
-      toast.success(
-        `已原子应用 ${chosenActions.length} 项变更，支持点击顶部撤销一键回滚`
+      toast.withUndo(
+        `已原子应用 ${chosenActions.length} 项变更`,
+        triggerUndoFromToast,
+        { variant: 'success', durationMs: 4200 }
       );
     }
   };
@@ -569,9 +586,23 @@ export function PendingPlanModal({
     if (!pendingPlan) return;
     const res = confirmPendingPlan();
     if (res.ok) {
-      toast.success(
-        '排程方案已确认生效并保存快照（可随时撤销）',
-        pendingPlan.triggerAction
+      toast.withUndo(
+        '排程方案已确认生效并保存快照',
+        () => {
+          const undoRes = useAppStore.getState().undoLastSnapshot();
+          if (undoRes.ok) {
+            toast.info(
+              undoRes.triggerAction
+                ? `已撤销：${undoRes.triggerAction}`
+                : '已撤销排程方案'
+            );
+          }
+        },
+        {
+          title: pendingPlan.triggerAction,
+          variant: 'success',
+          durationMs: 4200,
+        }
       );
     } else {
       toast.error(res.error ?? '确认失败，未通过硬约束校验', '无法生效');
@@ -641,34 +672,48 @@ export function PendingPlanModal({
         }
         subtitle="已自动按影响域分组；可逐条勾选保留项，确认后一次性原子应用（支持撤销一步整体回滚）。"
         footer={
-          <div className="flex w-full flex-wrap items-center justify-between gap-2">
-            <GlassButton
-              variant="ghost"
-              size="xs"
-              onClick={toggleSelectAllAi}
-            >
-              {selectedCount === totalAiActions ? '全部取消勾选' : '全选所有项'}
-            </GlassButton>
-            <div className="flex items-center gap-2">
-              <GlassButton
-                variant="secondary"
-                size="sm"
-                onClick={() => {
-                  clearPendingAiPlan();
-                  setAiApplyError(null);
-                }}
+          <div className="flex w-full flex-col gap-2.5">
+            {aiApplyError && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-xl border border-rose-500/35 bg-rose-500/10 p-2.5 text-left text-xs text-rose-700 dark:text-rose-300"
               >
-                取消
-              </GlassButton>
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <div className="min-w-0 flex-1">
+                  <div className="font-semibold">确定性校验未通过</div>
+                  <div className="mt-0.5 leading-relaxed">{aiApplyError}</div>
+                </div>
+              </div>
+            )}
+            <div className="flex w-full flex-wrap items-center justify-between gap-2">
               <GlassButton
-                variant="primary"
-                size="sm"
-                icon={<CheckCircle2 className="h-4 w-4" />}
-                disabled={selectedCount === 0}
-                onClick={handleConfirmSelectedAiActions}
+                variant="ghost"
+                size="xs"
+                onClick={toggleSelectAllAi}
               >
-                确认应用已选 {selectedCount} 项
+                {selectedCount === totalAiActions ? '全部取消勾选' : '全选所有项'}
               </GlassButton>
+              <div className="flex items-center gap-2">
+                <GlassButton
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    clearPendingAiPlan();
+                    setAiApplyError(null);
+                  }}
+                >
+                  取消
+                </GlassButton>
+                <GlassButton
+                  variant="primary"
+                  size="sm"
+                  icon={<CheckCircle2 className="h-4 w-4" />}
+                  disabled={selectedCount === 0}
+                  onClick={handleConfirmSelectedAiActions}
+                >
+                  确认应用已选 {selectedCount} 项
+                </GlassButton>
+              </div>
             </div>
           </div>
         }
@@ -790,19 +835,6 @@ export function PendingPlanModal({
                       : '默认仅取消本周该节课程，释放本周空档，其余周次保留。'
                   }
                 />
-              </div>
-            )}
-
-            {aiApplyError && (
-              <div
-                role="alert"
-                className="flex items-start gap-2 rounded-xl border border-rose-500/35 bg-rose-500/10 p-3 text-xs text-rose-700 dark:text-rose-300"
-              >
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                <div>
-                  <div className="font-semibold">确定性校验未通过</div>
-                  <div className="mt-0.5">{aiApplyError}</div>
-                </div>
               </div>
             )}
           </div>
