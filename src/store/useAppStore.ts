@@ -13,6 +13,7 @@ import {
   DEFAULT_UI_PREFERENCES,
   STORAGE_KEYS,
   type AdjustmentPlan,
+  type AiConversationTurn,
   type AppState,
   type Block,
   type Constraints,
@@ -39,13 +40,21 @@ import {
   type TaskSplitSuggestion,
   type UiPreferences,
   type UnavailableSlot,
+  type UnifiedAiAction,
   type ValidationResult,
 } from '../core/types';
+import {
+  sortActionsByExecutionOrder,
+  validateConstraintsPatch,
+  validatePeriodTable,
+  validateTermStartDate,
+} from '../core/ai/compoundValidator';
 import {
   addDays,
   combineDateAndTime,
   formatLocalDate,
   formatLocalDateTime,
+  getWeekNumberForDate,
   minutesBetween,
   parseLocalDate,
   parseLocalDateTime,
@@ -354,6 +363,7 @@ function captureSnapshotState(state: AppState): PlanSnapshotState {
     fixedEvents: state.fixedEvents,
     studyProfiles: state.studyProfiles,
     courseSlots: state.courseSlots,
+    settings: state.settings,
   });
 }
 
@@ -505,7 +515,26 @@ export interface MoveBlockResult extends ActionResult {
   validation?: ValidationResult;
 }
 
+export interface PendingAiPlan {
+  plan: AdjustmentPlan;
+  fromReplay: boolean;
+}
+
+export interface RequestAiAdjustmentOptions {
+  history?: AiConversationTurn[];
+  imageDataUrl?: string;
+  now?: Date;
+}
+
 export interface ApplyAdjustmentResult extends ActionResult {
+  rescheduleOutput?: RescheduleOutput;
+}
+
+export interface ApplyAdjustmentActionsResult extends ActionResult {
+  appliedCount?: number;
+  summaries?: string[];
+  conflictingBlockIds?: string[];
+  lockedConflictingBlockIds?: string[];
   rescheduleOutput?: RescheduleOutput;
 }
 
@@ -548,11 +577,14 @@ export interface AppStore extends AppState {
   corruptBackupRaw: string | null;
   storageQuotaWarning: string | null;
   pendingPlan: PendingPlan | null;
+  pendingAiPlan: PendingAiPlan | null;
 
   // Hydration & Alerts
   hydrateFromStorage: () => Promise<void>;
   dismissCorruptBackupNotice: () => void;
   dismissStorageQuotaWarning: () => void;
+  setPendingAiPlan: (pending: PendingAiPlan | null) => void;
+  clearPendingAiPlan: () => void;
 
   // Snapshots & Undo (FR-312, Q5)
   undoLastSnapshot: () => ActionResult & { triggerAction?: string };
@@ -651,10 +683,23 @@ export interface AppStore extends AppState {
     text: string,
     now?: Date
   ) => Promise<LlmCallResult<AdjustmentPlan>>;
+  requestAiAdjustment: (
+    userInput: string,
+    options?: RequestAiAdjustmentOptions
+  ) => Promise<LlmCallResult<AdjustmentPlan>>;
   applyAdjustmentPlan: (
     plan: AdjustmentPlan,
     options?: { cancelWholeSemester?: boolean; now?: Date }
   ) => ApplyAdjustmentResult;
+  applyAdjustmentActions: (
+    actions: UnifiedAiAction[],
+    rawInput: string,
+    options?: {
+      cancelWholeSemester?: boolean;
+      now?: Date;
+      autoPreviewReschedule?: boolean;
+    }
+  ) => ApplyAdjustmentActionsResult;
 
   // M4: Macro Study Planning
   upsertStudyProfile: (
@@ -685,6 +730,597 @@ export interface AppStore extends AppState {
 }
 
 // ============================================================================
+// Unified AI Compound Staging Helper (11 Actions, Strict Dependency Order)
+// ============================================================================
+
+type StagedUnifiedResult =
+  | {
+      ok: true;
+      nextSettings: Settings;
+      nextConstraints: Constraints;
+      nextCourseSlots: CourseSlot[];
+      nextFixedEvents: FixedEvent[];
+      nextTasks: Task[];
+      nextStudyProfiles: Record<string, StudyProfile>;
+      summaries: string[];
+    }
+  | {
+      ok: false;
+      error: string;
+    };
+
+function resolveCourseId(
+  courses: Course[],
+  courseId?: string | null,
+  courseNameHint?: string | null
+): string | null {
+  if (courseId && courses.some((c) => c.id === courseId)) {
+    return courseId;
+  }
+  if (courseNameHint && courseNameHint.trim()) {
+    const hint = courseNameHint.trim().toLowerCase();
+    const matched = courses.find(
+      (c) =>
+        c.name.toLowerCase() === hint ||
+        c.name.toLowerCase().includes(hint) ||
+        hint.includes(c.name.toLowerCase())
+    );
+    if (matched) return matched.id;
+  }
+  return courseId ?? null;
+}
+
+function stageUnifiedActions(
+  state: AppStore,
+  actions: UnifiedAiAction[],
+  options?: { cancelWholeSemester?: boolean; now?: Date }
+): StagedUnifiedResult {
+  const ordered = sortActionsByExecutionOrder(actions);
+  const now = options?.now ?? new Date();
+
+  const nextSettings = deepClone(state.settings);
+  const nextConstraints = deepClone(state.constraints);
+  let nextCourseSlots = deepClone(state.courseSlots);
+  let nextFixedEvents = deepClone(state.fixedEvents);
+  let nextTasks = deepClone(state.tasks);
+  const nextStudyProfiles = deepClone(state.studyProfiles);
+  const summaries: string[] = [];
+
+  for (const action of ordered) {
+    switch (action.type) {
+      // Stage 1: Semester & Period Table
+      case 'update_term_start': {
+        const checked = validateTermStartDate(action.termStartDate);
+        if (!checked.valid || !checked.normalizedDate) {
+          return {
+            ok: false,
+            error: `${checked.error ?? '开学日期格式无效'}，未做任何修改`,
+          };
+        }
+        const shouldAlign = action.alignToMonday !== false;
+        const resolvedDate =
+          shouldAlign && !checked.isMonday && checked.alignedMonday
+            ? checked.alignedMonday
+            : checked.normalizedDate;
+        nextSettings.termStartDate = resolvedDate;
+        if (nextSettings.currentWeekOverride == null) {
+          try {
+            const derived = getWeekNumberForDate(now, resolvedDate);
+            if (derived >= 1 && derived <= 30) {
+              nextSettings.currentWeek = derived;
+            }
+          } catch {
+            // Keep existing currentWeek if date is out of semester range
+          }
+        }
+        summaries.push(action.summary);
+        break;
+      }
+
+      case 'update_periods': {
+        const checked = validatePeriodTable(action.periods);
+        if (!checked.valid || !checked.normalizedPeriods) {
+          return {
+            ok: false,
+            error: `节次时间表校验失败：${checked.errors[0] ?? '格式无效'}，未做任何修改`,
+          };
+        }
+        nextSettings.periods = checked.normalizedPeriods.map((p) => ({ ...p }));
+        const firstPeriod = checked.normalizedPeriods[0];
+        if (firstPeriod) {
+          const duration =
+            timeStrToMinutes(firstPeriod.endTime) -
+            timeStrToMinutes(firstPeriod.startTime);
+          if (duration >= 15 && duration <= 180) {
+            nextSettings.minutesPerPeriod = duration;
+          }
+        }
+        summaries.push(action.summary);
+        break;
+      }
+
+      // Stage 2: Constraints & Unavailable Windows
+      case 'update_constraints': {
+        const checked = validateConstraintsPatch(action.patch, nextConstraints);
+        if (!checked.valid || !checked.normalizedPatch) {
+          return {
+            ok: false,
+            error: `排程约束校验失败：${checked.errors[0] ?? '参数越界'}，未做任何修改`,
+          };
+        }
+        Object.assign(nextConstraints, checked.normalizedPatch);
+        summaries.push(action.summary);
+        break;
+      }
+
+      case 'add_unavailable': {
+        try {
+          const s = timeStrToMinutes(action.startTime);
+          const e = timeStrToMinutes(action.endTime);
+          if (e <= s) {
+            return {
+              ok: false,
+              error: `不可用时段起止时间非法（${action.startTime}–${action.endTime}），未做任何修改`,
+            };
+          }
+        } catch {
+          return {
+            ok: false,
+            error: '不可用时段格式无效，未做任何修改',
+          };
+        }
+        nextConstraints.unavailableSlots.push({
+          id: nextId('unavail'),
+          label: action.label || '临时不可用',
+          dayOfWeek: action.dayOfWeek ?? null,
+          date: action.date ?? null,
+          startTime: action.startTime,
+          endTime: action.endTime,
+        });
+        summaries.push(action.summary);
+        break;
+      }
+
+      // Stage 3: Course Slots, Fixed Events & Course Restrictions
+      case 'cancel_course_slot': {
+        const targetWeek = action.week ?? nextSettings.currentWeek;
+        const periodMap = new Map(
+          nextSettings.periods.map((p) => [p.period, p])
+        );
+
+        let matchedSlot: CourseSlot | undefined;
+        if (action.courseSlotId) {
+          matchedSlot = nextCourseSlots.find(
+            (s) => s.id === action.courseSlotId
+          );
+        }
+        if (!matchedSlot) {
+          matchedSlot = nextCourseSlots.find((s) => {
+            if (action.dayOfWeek != null && s.dayOfWeek !== action.dayOfWeek) {
+              return false;
+            }
+            if (!s.weeks.includes(targetWeek)) {
+              return false;
+            }
+            if (action.courseName) {
+              const course = state.courses.find((c) => c.id === s.courseId);
+              if (
+                course &&
+                !course.name.includes(action.courseName) &&
+                !action.courseName.includes(course.name)
+              ) {
+                return false;
+              }
+            }
+            if (action.startTime && action.endTime) {
+              const sp = periodMap.get(s.startPeriod);
+              const ep = periodMap.get(s.endPeriod);
+              if (sp && ep) {
+                const slotStart = timeStrToMinutes(sp.startTime);
+                const slotEnd = timeStrToMinutes(ep.endTime);
+                const reqStart = timeStrToMinutes(action.startTime);
+                const reqEnd = timeStrToMinutes(action.endTime);
+                if (!(slotStart < reqEnd && reqStart < slotEnd)) {
+                  return false;
+                }
+              }
+            }
+            return true;
+          });
+        }
+
+        if (!matchedSlot) {
+          return {
+            ok: false,
+            error: `未在当前课表中找到对应的课程时段（${action.summary}），未做任何修改`,
+          };
+        }
+
+        const wholeSemester =
+          options?.cancelWholeSemester === true || action.scope === 'all_weeks';
+        if (wholeSemester) {
+          nextCourseSlots = nextCourseSlots.filter(
+            (s) => s.id !== matchedSlot!.id
+          );
+        } else {
+          const remainingWeeks = matchedSlot.weeks.filter(
+            (w) => w !== targetWeek
+          );
+          nextCourseSlots =
+            remainingWeeks.length > 0
+              ? nextCourseSlots.map((s) =>
+                  s.id === matchedSlot!.id
+                    ? { ...s, weeks: remainingWeeks }
+                    : s
+                )
+              : nextCourseSlots.filter((s) => s.id !== matchedSlot!.id);
+        }
+        summaries.push(action.summary);
+        break;
+      }
+
+      case 'add_fixed_event': {
+        try {
+          const start = parseLocalDateTime(action.startTime);
+          const end = parseLocalDateTime(action.endTime);
+          if (end.getTime() <= start.getTime()) {
+            return {
+              ok: false,
+              error: '固定事件结束时间必须晚于开始时间，未做任何修改',
+            };
+          }
+        } catch {
+          return {
+            ok: false,
+            error: '固定事件时间格式无效，未做任何修改',
+          };
+        }
+        nextFixedEvents.push({
+          id: nextId('fe'),
+          title: action.title,
+          type: action.eventType,
+          startTime: action.startTime,
+          endTime: action.endTime,
+          allDay: Boolean(action.allDay),
+          source: 'manual',
+          courseId: resolveCourseId(state.courses, action.courseId, action.title),
+        });
+        summaries.push(action.summary);
+        break;
+      }
+
+      case 'remove_fixed_event': {
+        const exists = nextFixedEvents.some(
+          (fe) => fe.id === action.fixedEventId
+        );
+        if (!exists) {
+          return {
+            ok: false,
+            error: `未找到要删除的固定事件 (${action.fixedEventId})，未做任何修改`,
+          };
+        }
+        nextFixedEvents = nextFixedEvents.filter(
+          (fe) => fe.id !== action.fixedEventId
+        );
+        summaries.push(action.summary);
+        break;
+      }
+
+      case 'add_course_restriction': {
+        try {
+          const s = timeStrToMinutes(action.startTime);
+          const e = timeStrToMinutes(action.endTime);
+          if (e <= s) {
+            return {
+              ok: false,
+              error: '课程时段限制起止时间非法，未做任何修改',
+            };
+          }
+        } catch {
+          return {
+            ok: false,
+            error: '课程时段限制时间格式无效，未做任何修改',
+          };
+        }
+        nextConstraints.unavailableSlots.push({
+          id: nextId('unavail'),
+          label: action.courseName
+            ? `暂不安排${action.courseName}`
+            : '临时课程限制',
+          dayOfWeek: action.dayOfWeek ?? null,
+          date: action.date ?? null,
+          startTime: action.startTime,
+          endTime: action.endTime,
+        });
+        summaries.push(action.summary);
+        break;
+      }
+
+      // Stage 4: Task Creation (with optional AI split subtasks) & Updates
+      case 'create_task': {
+        const cleanTitle = action.title.trim();
+        const estimatedMinutes = Math.round(Number(action.estimatedMinutes));
+        if (
+          !cleanTitle ||
+          !Number.isFinite(estimatedMinutes) ||
+          estimatedMinutes <= 0
+        ) {
+          return {
+            ok: false,
+            error: `新建任务「${action.title}」缺少有效标题或预计耗时，未做任何修改`,
+          };
+        }
+
+        const resolvedCourseId = resolveCourseId(
+          state.courses,
+          action.courseId,
+          action.courseNameHint
+        );
+        let normalizedDeadline: string | null = null;
+        if (action.deadline) {
+          try {
+            normalizedDeadline = formatLocalDateTime(
+              parseLocalDateTime(action.deadline)
+            );
+          } catch {
+            return {
+              ok: false,
+              error: `新建任务「${cleanTitle}」的截止时间格式无效，未做任何修改`,
+            };
+          }
+        }
+
+        const hasSubtasks =
+          Array.isArray(action.subtasks) && action.subtasks.length > 0;
+        if (hasSubtasks) {
+          const sumSub = action.subtasks!.reduce(
+            (acc, sub) => acc + Math.round(Number(sub.estimatedMinutes)),
+            0
+          );
+          if (sumSub !== estimatedMinutes) {
+            return {
+              ok: false,
+              error: `新建任务「${cleanTitle}」子块总时长 (${sumSub}m) 与预计耗时 (${estimatedMinutes}m) 不一致，未做任何修改`,
+            };
+          }
+          const parentId = nextId('task');
+          const parentTask: Task = {
+            id: parentId,
+            title: cleanTitle,
+            courseId: resolvedCourseId,
+            deadline: normalizedDeadline,
+            estimatedMinutes,
+            splittable: true,
+            priority: action.priority ?? 'medium',
+            timePreference: action.timePreference ?? 'any',
+            notes: action.notes ?? '',
+            status: 'pending',
+            source: 'ai_split',
+            parentTaskId: null,
+            isContainer: true,
+            actualMinutes: null,
+          };
+          const childTasks: Task[] = action.subtasks!.map((sub) => ({
+            id: nextId('task'),
+            title: sub.title.trim(),
+            courseId: resolvedCourseId,
+            deadline: normalizedDeadline,
+            estimatedMinutes: Math.round(Number(sub.estimatedMinutes)),
+            splittable: true,
+            priority: action.priority ?? 'medium',
+            timePreference: action.timePreference ?? 'any',
+            notes: sub.notes ?? '',
+            status: 'pending',
+            source: 'ai_split',
+            parentTaskId: parentId,
+            isContainer: false,
+            actualMinutes: null,
+          }));
+          nextTasks = [...nextTasks, parentTask, ...childTasks];
+        } else {
+          const newTask: Task = {
+            id: nextId('task'),
+            title: cleanTitle,
+            courseId: resolvedCourseId,
+            deadline: normalizedDeadline,
+            estimatedMinutes,
+            splittable: action.splittable ?? estimatedMinutes > 60,
+            priority: action.priority ?? 'medium',
+            timePreference: action.timePreference ?? 'any',
+            notes: action.notes ?? '',
+            status: 'pending',
+            source: 'manual',
+            parentTaskId: null,
+            isContainer: false,
+            actualMinutes: null,
+          };
+          nextTasks = [...nextTasks, newTask];
+        }
+        summaries.push(action.summary);
+        break;
+      }
+
+      case 'update_task': {
+        let targetTask: Task | undefined;
+        if (action.taskId) {
+          targetTask = nextTasks.find((t) => t.id === action.taskId);
+        }
+        if (!targetTask && action.taskTitleHint) {
+          const hint = action.taskTitleHint.trim();
+          targetTask = nextTasks.find(
+            (t) =>
+              !t.isContainer &&
+              t.status !== 'completed' &&
+              t.status !== 'abandoned' &&
+              (t.title.includes(hint) || hint.includes(t.title))
+          );
+        }
+        if (!targetTask) {
+          return {
+            ok: false,
+            error: `未找到要修改的任务「${action.taskTitleHint ?? action.taskId ?? ''}」，未做任何修改`,
+          };
+        }
+        nextTasks = nextTasks.map((t) =>
+          t.id === targetTask!.id
+            ? {
+                ...t,
+                ...(action.patch.deadline !== undefined
+                  ? { deadline: action.patch.deadline }
+                  : {}),
+                ...(action.patch.priority !== undefined
+                  ? { priority: action.patch.priority }
+                  : {}),
+                ...(action.patch.estimatedMinutes !== undefined
+                  ? { estimatedMinutes: action.patch.estimatedMinutes }
+                  : {}),
+                ...(action.patch.timePreference !== undefined
+                  ? { timePreference: action.patch.timePreference }
+                  : {}),
+              }
+            : t
+        );
+        summaries.push(action.summary);
+        break;
+      }
+
+      // Stage 5: Study Plan Content Annotations
+      case 'annotate_study_notes': {
+        if (!Array.isArray(action.items) || action.items.length === 0) {
+          return {
+            ok: false,
+            error: '学习备注细化项不能为空，未做任何修改',
+          };
+        }
+        const resolvedCourseId = resolveCourseId(
+          state.courses,
+          action.courseId,
+          action.courseName
+        );
+        const courseObj = resolvedCourseId
+          ? state.courses.find((c) => c.id === resolvedCourseId)
+          : undefined;
+        const courseLabel = courseObj?.name ?? action.courseName ?? '课程复习';
+
+        const activeCourseStudyTasks = nextTasks.filter(
+          (t) =>
+            !t.isContainer &&
+            t.status !== 'completed' &&
+            t.status !== 'abandoned' &&
+            (resolvedCourseId ? t.courseId === resolvedCourseId : true) &&
+            (t.source === 'study' || t.studyBlockType != null)
+        );
+        const activeCourseAnyTasks = nextTasks.filter(
+          (t) =>
+            !t.isContainer &&
+            t.status !== 'completed' &&
+            t.status !== 'abandoned' &&
+            (resolvedCourseId ? t.courseId === resolvedCourseId : true)
+        );
+        const candidatePool =
+          activeCourseStudyTasks.length > 0
+            ? activeCourseStudyTasks
+            : activeCourseAnyTasks;
+
+        const usedTaskIds = new Set<string>();
+        const newStudyTasks: Task[] = [];
+        const studyProfile = resolvedCourseId
+          ? nextStudyProfiles[resolvedCourseId]
+          : undefined;
+
+        action.items.forEach((item, idx) => {
+          const cleanNotes = item.notes.trim();
+          if (!cleanNotes) return;
+
+          let target: Task | undefined;
+          if (item.titleHint) {
+            const hint = item.titleHint.trim().toLowerCase();
+            target =
+              candidatePool.find(
+                (t) =>
+                  !usedTaskIds.has(t.id) &&
+                  t.title.toLowerCase().includes(hint)
+              ) ??
+              nextTasks.find(
+                (t) =>
+                  !t.isContainer &&
+                  t.status !== 'abandoned' &&
+                  !usedTaskIds.has(t.id) &&
+                  t.title.toLowerCase().includes(hint)
+              );
+          }
+          if (!target && item.blockIndex != null && item.blockIndex >= 1) {
+            const byIndex = candidatePool[item.blockIndex - 1];
+            if (byIndex && !usedTaskIds.has(byIndex.id)) {
+              target = byIndex;
+            }
+          }
+          if (!target && idx < candidatePool.length) {
+            const fallback = candidatePool.find((t) => !usedTaskIds.has(t.id));
+            if (fallback) target = fallback;
+          }
+
+          if (target) {
+            usedTaskIds.add(target.id);
+            nextTasks = nextTasks.map((t) => {
+              if (t.id !== target!.id) return t;
+              const prev = t.notes.trim();
+              const mergedNotes = !prev
+                ? cleanNotes
+                : prev.includes(cleanNotes)
+                  ? prev
+                  : `${prev}\n${cleanNotes}`;
+              return { ...t, notes: mergedNotes };
+            });
+          } else {
+            // Create a dedicated pending study review task so syllabus outline is never silently dropped
+            const blockNum = item.blockIndex ?? idx + 1;
+            const suffix = item.titleHint?.trim() || `复习专题 ${blockNum}`;
+            newStudyTasks.push({
+              id: nextId('task'),
+              title: `${courseLabel} · ${suffix}`,
+              courseId: resolvedCourseId,
+              deadline: studyProfile?.examDate
+                ? `${studyProfile.examDate}T23:59:00`
+                : null,
+              estimatedMinutes: 60,
+              splittable: true,
+              priority: 'medium',
+              timePreference: 'any',
+              notes: cleanNotes,
+              status: 'pending',
+              source: 'study',
+              parentTaskId: null,
+              isContainer: false,
+              actualMinutes: null,
+              studyBlockType: 'review',
+              targetWeek: nextSettings.currentWeek,
+            });
+          }
+        });
+
+        if (newStudyTasks.length > 0) {
+          nextTasks = [...nextTasks, ...newStudyTasks];
+        }
+        summaries.push(action.summary);
+        break;
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    nextSettings,
+    nextConstraints,
+    nextCourseSlots,
+    nextFixedEvents,
+    nextTasks,
+    nextStudyProfiles,
+    summaries,
+  };
+}
+
+// ============================================================================
 // Store Implementation
 // ============================================================================
 
@@ -711,6 +1347,7 @@ export const useAppStore = create<AppStore>((set, get) => {
     corruptBackupRaw: initialBootstrap.corruptBackupRaw,
     storageQuotaWarning: null,
     pendingPlan: null,
+    pendingAiPlan: null,
 
     // ------------------------------------------------------------------------
     // Hydration & Alerts
@@ -747,6 +1384,8 @@ export const useAppStore = create<AppStore>((set, get) => {
 
     dismissCorruptBackupNotice: () => set({ corruptBackupRaw: null }),
     dismissStorageQuotaWarning: () => set({ storageQuotaWarning: null }),
+    setPendingAiPlan: (pending) => set({ pendingAiPlan: pending }),
+    clearPendingAiPlan: () => set({ pendingAiPlan: null }),
 
     // ------------------------------------------------------------------------
     // Snapshots & Undo (FR-312, Q5)
@@ -762,6 +1401,7 @@ export const useAppStore = create<AppStore>((set, get) => {
       const remainingSnapshots = state.snapshots.slice(0, -1);
 
       set({
+        ...(restored.settings ? { settings: restored.settings } : {}),
         blocks: restored.blocks,
         tasks: restored.tasks,
         constraints: restored.constraints,
@@ -770,6 +1410,7 @@ export const useAppStore = create<AppStore>((set, get) => {
         courseSlots: restored.courseSlots,
         snapshots: remainingSnapshots,
         pendingPlan: null,
+        pendingAiPlan: null,
         editLogs: appendEditLog(
           state.editLogs,
           createEditLog(
@@ -795,6 +1436,7 @@ export const useAppStore = create<AppStore>((set, get) => {
       const restored = deepClone(earliest.state);
 
       set({
+        ...(restored.settings ? { settings: restored.settings } : {}),
         blocks: restored.blocks,
         tasks: restored.tasks,
         constraints: restored.constraints,
@@ -803,6 +1445,7 @@ export const useAppStore = create<AppStore>((set, get) => {
         courseSlots: restored.courseSlots,
         snapshots: [],
         pendingPlan: null,
+        pendingAiPlan: null,
         editLogs: appendEditLog(
           state.editLogs,
           createEditLog(
@@ -1658,6 +2301,7 @@ export const useAppStore = create<AppStore>((set, get) => {
       }
 
       const mutations = pending.previewMutations ?? {};
+      const nextSettings = mutations.settings ?? state.settings;
       const nextConstraints = mutations.constraints ?? state.constraints;
       const nextFixedEvents = mutations.fixedEvents ?? state.fixedEvents;
       const nextCourseSlots = mutations.courseSlots ?? state.courseSlots;
@@ -1678,7 +2322,7 @@ export const useAppStore = create<AppStore>((set, get) => {
         courses: state.courses,
         courseSlots: nextCourseSlots,
         fixedEvents: nextFixedEvents,
-        settings: state.settings,
+        settings: nextSettings,
         constraints: nextConstraints,
         now,
         checkPastForDraftsOnly: true,
@@ -1699,6 +2343,7 @@ export const useAppStore = create<AppStore>((set, get) => {
       const syncedTasks = syncTasksWithBlocks(baseTasks, committedBlocks);
 
       set({
+        settings: nextSettings,
         blocks: committedBlocks,
         tasks: syncedTasks,
         constraints: nextConstraints,
@@ -1731,6 +2376,7 @@ export const useAppStore = create<AppStore>((set, get) => {
       mutationSummary
     ) => {
       const state = get();
+      const targetSettings = nextPartialState?.settings ?? state.settings;
       const targetBlocks = nextPartialState?.blocks ?? state.blocks;
       const targetTasks = nextPartialState?.tasks ?? state.tasks;
       const targetCourseSlots =
@@ -1749,7 +2395,7 @@ export const useAppStore = create<AppStore>((set, get) => {
         courseSlots: targetCourseSlots,
         fixedEvents: targetFixedEvents,
         studyProfiles: targetStudyProfiles,
-        settings: state.settings,
+        settings: targetSettings,
         constraints: targetConstraints,
         now,
       });
@@ -2318,21 +2964,28 @@ export const useAppStore = create<AppStore>((set, get) => {
       });
     },
 
-    aiParseAdjustment: (text, now) => {
+    requestAiAdjustment: (userInput, options) => {
       const state = get();
       return callLlm<AdjustmentPlan>({
         feature: 'parse_adjustment',
-        userInput: text,
+        userInput,
         config: state.llmConfig,
         context: {
           courses: state.courses,
           tasks: state.tasks,
           courseSlots: state.courseSlots,
           settings: state.settings,
-          now,
+          constraints: state.constraints,
+          conversationHistory: options?.history,
+          imageDataUrl: options?.imageDataUrl,
+          now: options?.now,
         },
         replayResolver: matchReplayResponse,
       });
+    },
+
+    aiParseAdjustment: (text, now) => {
+      return get().requestAiAdjustment(text, { now });
     },
 
     applyAdjustmentPlan: (plan, options) => {
@@ -2345,261 +2998,132 @@ export const useAppStore = create<AppStore>((set, get) => {
         };
       }
 
-      const nextConstraints = deepClone(state.constraints);
-      let nextCourseSlots = deepClone(state.courseSlots);
-      let nextFixedEvents = deepClone(state.fixedEvents);
-      let nextTasks = deepClone(state.tasks);
-      const summaries: string[] = [];
-
-      for (const action of plan.actions) {
-        switch (action.type) {
-          case 'add_unavailable': {
-            try {
-              const s = timeStrToMinutes(action.startTime);
-              const e = timeStrToMinutes(action.endTime);
-              if (e <= s) {
-                return {
-                  ok: false,
-                  error: `不可用时段起止时间非法（${action.startTime}–${action.endTime}），未做任何修改`,
-                };
-              }
-            } catch {
-              return {
-                ok: false,
-                error: `不可用时段格式无效，未做任何修改`,
-              };
-            }
-            nextConstraints.unavailableSlots.push({
-              id: nextId('unavail'),
-              label: action.label || '临时不可用',
-              dayOfWeek: action.dayOfWeek ?? null,
-              date: action.date ?? null,
-              startTime: action.startTime,
-              endTime: action.endTime,
-            });
-            summaries.push(action.summary);
-            break;
-          }
-
-          case 'cancel_course_slot': {
-            const targetWeek = action.week ?? state.settings.currentWeek;
-            const periodMap = new Map(
-              state.settings.periods.map((p) => [p.period, p])
-            );
-
-            let matchedSlot: CourseSlot | undefined;
-            if (action.courseSlotId) {
-              matchedSlot = nextCourseSlots.find(
-                (s) => s.id === action.courseSlotId
-              );
-            }
-            if (!matchedSlot) {
-              matchedSlot = nextCourseSlots.find((s) => {
-                if (
-                  action.dayOfWeek != null &&
-                  s.dayOfWeek !== action.dayOfWeek
-                ) {
-                  return false;
-                }
-                if (!s.weeks.includes(targetWeek)) {
-                  return false;
-                }
-                if (action.courseName) {
-                  const course = state.courses.find((c) => c.id === s.courseId);
-                  if (
-                    course &&
-                    !course.name.includes(action.courseName) &&
-                    !action.courseName.includes(course.name)
-                  ) {
-                    return false;
-                  }
-                }
-                if (action.startTime && action.endTime) {
-                  const sp = periodMap.get(s.startPeriod);
-                  const ep = periodMap.get(s.endPeriod);
-                  if (sp && ep) {
-                    const slotStart = timeStrToMinutes(sp.startTime);
-                    const slotEnd = timeStrToMinutes(ep.endTime);
-                    const reqStart = timeStrToMinutes(action.startTime);
-                    const reqEnd = timeStrToMinutes(action.endTime);
-                    if (!(slotStart < reqEnd && reqStart < slotEnd)) {
-                      return false;
-                    }
-                  }
-                }
-                return true;
-              });
-            }
-
-            if (!matchedSlot) {
-              return {
-                ok: false,
-                error: `未在当前课表中找到对应的课程时段（${action.summary}），未做任何修改`,
-              };
-            }
-
-            const wholeSemester =
-              options?.cancelWholeSemester === true ||
-              action.scope === 'all_weeks';
-            if (wholeSemester) {
-              nextCourseSlots = nextCourseSlots.filter(
-                (s) => s.id !== matchedSlot!.id
-              );
-            } else {
-              const remainingWeeks = matchedSlot.weeks.filter(
-                (w) => w !== targetWeek
-              );
-              nextCourseSlots =
-                remainingWeeks.length > 0
-                  ? nextCourseSlots.map((s) =>
-                      s.id === matchedSlot!.id
-                        ? { ...s, weeks: remainingWeeks }
-                        : s
-                    )
-                  : nextCourseSlots.filter((s) => s.id !== matchedSlot!.id);
-            }
-            summaries.push(action.summary);
-            break;
-          }
-
-          case 'add_fixed_event': {
-            try {
-              const start = parseLocalDateTime(action.startTime);
-              const end = parseLocalDateTime(action.endTime);
-              if (end.getTime() <= start.getTime()) {
-                return {
-                  ok: false,
-                  error: '固定事件结束时间必须晚于开始时间，未做任何修改',
-                };
-              }
-            } catch {
-              return {
-                ok: false,
-                error: '固定事件时间格式无效，未做任何修改',
-              };
-            }
-            nextFixedEvents.push({
-              id: nextId('fe'),
-              title: action.title,
-              type: action.eventType,
-              startTime: action.startTime,
-              endTime: action.endTime,
-              allDay: Boolean(action.allDay),
-              source: 'manual',
-              courseId: action.courseId ?? null,
-            });
-            summaries.push(action.summary);
-            break;
-          }
-
-          case 'remove_fixed_event': {
-            const exists = nextFixedEvents.some(
-              (fe) => fe.id === action.fixedEventId
-            );
-            if (!exists) {
-              return {
-                ok: false,
-                error: `未找到要删除的固定事件 (${action.fixedEventId})，未做任何修改`,
-              };
-            }
-            nextFixedEvents = nextFixedEvents.filter(
-              (fe) => fe.id !== action.fixedEventId
-            );
-            summaries.push(action.summary);
-            break;
-          }
-
-          case 'update_task': {
-            let targetTask: Task | undefined;
-            if (action.taskId) {
-              targetTask = nextTasks.find((t) => t.id === action.taskId);
-            }
-            if (!targetTask && action.taskTitleHint) {
-              const hint = action.taskTitleHint.trim();
-              targetTask = nextTasks.find(
-                (t) =>
-                  !t.isContainer &&
-                  t.status !== 'completed' &&
-                  t.status !== 'abandoned' &&
-                  (t.title.includes(hint) || hint.includes(t.title))
-              );
-            }
-            if (!targetTask) {
-              return {
-                ok: false,
-                error: `未找到要修改的任务「${action.taskTitleHint ?? action.taskId ?? ''}」，未做任何修改`,
-              };
-            }
-            nextTasks = nextTasks.map((t) =>
-              t.id === targetTask!.id
-                ? {
-                    ...t,
-                    ...(action.patch.deadline !== undefined
-                      ? { deadline: action.patch.deadline }
-                      : {}),
-                    ...(action.patch.priority !== undefined
-                      ? { priority: action.patch.priority }
-                      : {}),
-                    ...(action.patch.estimatedMinutes !== undefined
-                      ? { estimatedMinutes: action.patch.estimatedMinutes }
-                      : {}),
-                    ...(action.patch.timePreference !== undefined
-                      ? { timePreference: action.patch.timePreference }
-                      : {}),
-                  }
-                : t
-            );
-            summaries.push(action.summary);
-            break;
-          }
-
-          case 'add_course_restriction': {
-            try {
-              const s = timeStrToMinutes(action.startTime);
-              const e = timeStrToMinutes(action.endTime);
-              if (e <= s) {
-                return {
-                  ok: false,
-                  error: '课程时段限制起止时间非法，未做任何修改',
-                };
-              }
-            } catch {
-              return {
-                ok: false,
-                error: '课程时段限制时间格式无效，未做任何修改',
-              };
-            }
-            nextConstraints.unavailableSlots.push({
-              id: nextId('unavail'),
-              label: action.courseName
-                ? `暂不安排${action.courseName}`
-                : '临时课程限制',
-              dayOfWeek: action.dayOfWeek ?? null,
-              date: action.date ?? null,
-              startTime: action.startTime,
-              endTime: action.endTime,
-            });
-            summaries.push(action.summary);
-            break;
-          }
-        }
+      const staged = stageUnifiedActions(state, plan.actions, options);
+      if (!staged.ok) {
+        return { ok: false, error: staged.error };
       }
 
       const previewMutations: Partial<PlanSnapshotState> = {
-        constraints: nextConstraints,
-        courseSlots: nextCourseSlots,
-        fixedEvents: nextFixedEvents,
-        tasks: nextTasks,
+        settings: staged.nextSettings,
+        constraints: staged.nextConstraints,
+        courseSlots: staged.nextCourseSlots,
+        fixedEvents: staged.nextFixedEvents,
+        tasks: staged.nextTasks,
+        studyProfiles: staged.nextStudyProfiles,
       };
 
       const rescheduleOutput = get().previewLocalReschedule(
         `AI 调整：${plan.rawInput}`,
         previewMutations,
         options?.now,
-        summaries
+        staged.summaries
       );
 
       return { ok: true, rescheduleOutput };
+    },
+
+    applyAdjustmentActions: (actions, rawInput, options) => {
+      const state = get();
+      if (!Array.isArray(actions) || actions.length === 0) {
+        return {
+          ok: false,
+          error: '未选择任何变更项，当前日程保持不变',
+        };
+      }
+
+      const now = options?.now ?? new Date();
+      const staged = stageUnifiedActions(state, actions, options);
+      if (!staged.ok) {
+        return { ok: false, error: staged.error };
+      }
+
+      // Atomicity guarantee: push EXACTLY ONE full snapshot before committing all mutations
+      const labelSource = rawInput.trim() || `${actions.length} 项变更`;
+      const triggerLabel = `AI 复合变更：${labelSource.slice(0, 48)}`;
+      const nextSnapshots = appendSnapshot(
+        extractAppState(state),
+        triggerLabel
+      );
+
+      const syncedTasks = syncTasksWithBlocks(staged.nextTasks, state.blocks);
+
+      set({
+        settings: staged.nextSettings,
+        constraints: staged.nextConstraints,
+        courseSlots: staged.nextCourseSlots,
+        fixedEvents: staged.nextFixedEvents,
+        tasks: syncedTasks,
+        studyProfiles: staged.nextStudyProfiles,
+        snapshots: nextSnapshots,
+        pendingAiPlan: null,
+        editLogs: appendEditLog(
+          state.editLogs,
+          createEditLog(
+            'snapshot',
+            nextSnapshots[nextSnapshots.length - 1]?.id ?? 'compound',
+            'update',
+            `执行 ${actions.length} 项复合变更`,
+            staged.summaries.join('；').slice(0, 240)
+          )
+        ),
+      });
+      persistCurrentAppState();
+
+      // Compute conflicts & deterministic local reschedule preview on top of committed state
+      const conflictCheckParams = {
+        blocks: state.blocks,
+        tasks: syncedTasks,
+        courses: state.courses,
+        courseSlots: staged.nextCourseSlots,
+        fixedEvents: staged.nextFixedEvents,
+        settings: staged.nextSettings,
+        constraints: staged.nextConstraints,
+        now,
+      };
+      const conflictingBlockIds = findConflictingBlockIds(conflictCheckParams);
+      const lockedConflictingBlockIds =
+        findLockedConflictingBlockIds(conflictCheckParams);
+
+      const rescheduleOutput = localReschedule({
+        blocks: state.blocks,
+        tasks: syncedTasks,
+        courses: state.courses,
+        courseSlots: staged.nextCourseSlots,
+        fixedEvents: staged.nextFixedEvents,
+        studyProfiles: staged.nextStudyProfiles,
+        settings: staged.nextSettings,
+        constraints: staged.nextConstraints,
+        now,
+      });
+
+      const hasScheduleImpact =
+        conflictingBlockIds.length > 0 ||
+        rescheduleOutput.diff.moved.length > 0 ||
+        rescheduleOutput.diff.added.length > 0 ||
+        rescheduleOutput.diff.removed.length > 0 ||
+        rescheduleOutput.result.infeasible.length > 0;
+
+      if (options?.autoPreviewReschedule !== false && hasScheduleImpact) {
+        set({
+          pendingPlan: {
+            blocks: rescheduleOutput.result.blocks,
+            infeasible: rescheduleOutput.result.infeasible,
+            diff: rescheduleOutput.diff,
+            triggerAction: `${triggerLabel}（局部重排）`,
+            validation: rescheduleOutput.result.validation,
+            mutationSummary: staged.summaries,
+          },
+        });
+      }
+
+      return {
+        ok: true,
+        appliedCount: actions.length,
+        summaries: staged.summaries,
+        conflictingBlockIds,
+        lockedConflictingBlockIds,
+        rescheduleOutput,
+      };
     },
 
     // ------------------------------------------------------------------------
@@ -2822,6 +3346,7 @@ export const useAppStore = create<AppStore>((set, get) => {
           ...currentPrefs,
         },
         pendingPlan: null,
+        pendingAiPlan: null,
         corruptBackupRaw: null,
         storageQuotaWarning: null,
       });
@@ -2849,6 +3374,7 @@ export const useAppStore = create<AppStore>((set, get) => {
         ...parsed.state,
         snapshots: preImportSnapshots,
         pendingPlan: null,
+        pendingAiPlan: null,
         corruptBackupRaw: null,
         editLogs: appendEditLog(
           parsed.state.editLogs,
@@ -2871,6 +3397,7 @@ export const useAppStore = create<AppStore>((set, get) => {
         ...createEmptyAppState(),
         llmConfig: { ...DEFAULT_LLM_CONFIG },
         pendingPlan: null,
+        pendingAiPlan: null,
         corruptBackupRaw: null,
         storageQuotaWarning: null,
         hydrated: true,
