@@ -124,8 +124,10 @@ async function compressImageToJpegDataUrl(file: File): Promise<AttachedImage> {
 
 export function AiAdjustmentBar({
   onApplied,
+  hideMobileFab = false,
 }: {
   onApplied?: () => void;
+  hideMobileFab?: boolean;
 }): React.JSX.Element {
   const replayMode = useAppStore((s) => s.llmConfig.replayMode);
   const updateLlmConfig = useAppStore((s) => s.updateLlmConfig);
@@ -371,69 +373,34 @@ export function AiAdjustmentBar({
 
   return (
     <>
-      {/* Apple macOS Tahoe Floating Spotlight Liquid Glass Pill (Desktop Bottom-Center) */}
-      <div className="pointer-events-none fixed bottom-4 left-1/2 z-40 hidden -translate-x-1/2 md:block">
-        <LiquidGlassSurface
-          as="button"
-          type="button"
-          variant="spotlight"
-          radius="pill"
-          onClick={() => {
-            setErrorInfo(null);
-            setPaletteOpen(true);
-          }}
-          aria-label="打开统一 AI Copilot 指令面板"
-          className="pointer-events-auto h-[46px] w-[404px] max-w-[calc(100vw-32px)] cursor-pointer"
-          contentClassName="justify-between gap-3 px-4"
-        >
-          <span className="flex min-w-0 items-center gap-2.5">
-            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#007AFF] text-white shadow-[0_2px_6px_rgba(0,122,255,0.35)] dark:bg-[#0A84FF]">
+      {/* iOS 26 Mobile Floating Liquid Glass AI Pill Button (hidden on Study / Settings to avoid overlapping actions) */}
+      {!hideMobileFab && (
+        <div className="lg-mobile-ai-fab pointer-events-none fixed z-40 md:hidden">
+          <LiquidGlassSurface
+            as="button"
+            type="button"
+            variant="spotlight"
+            radius="pill"
+            onClick={() => {
+              setErrorInfo(null);
+              setPaletteOpen(true);
+            }}
+            aria-label="打开统一 AI Copilot"
+            className="pointer-events-auto h-[44px] cursor-pointer"
+            contentClassName="gap-2 px-3.5"
+          >
+            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#007AFF] text-white shadow-[0_2px_8px_rgba(0,122,255,0.4)] dark:bg-[#0A84FF]">
               <Sparkles className="h-3.5 w-3.5" />
             </span>
-            <span className="truncate text-[13px] font-medium lg-text-primary">
-              {clarification
-                ? 'AI 等待你的补充回答…'
-                : '一句话调课、建任务、贴通知或传截图…'}
+            <span className="text-[13px] font-semibold tracking-tight lg-text-primary">
+              AI
             </span>
-          </span>
-
-          <span className="flex shrink-0 items-center gap-1.5">
             {clarification && (
               <span className="h-2 w-2 rounded-full bg-amber-500" />
             )}
-            <kbd className="rounded-md border border-black/10 bg-black/[0.06] px-1.5 py-0.5 font-sans text-[10px] font-semibold lg-text-secondary dark:border-white/15 dark:bg-white/[0.10]">
-              ⌘K
-            </kbd>
-          </span>
-        </LiquidGlassSurface>
-      </div>
-
-      {/* iOS 26 Mobile Floating Liquid Glass AI Pill Button */}
-      <div className="lg-mobile-ai-fab pointer-events-none fixed z-40 md:hidden">
-        <LiquidGlassSurface
-          as="button"
-          type="button"
-          variant="spotlight"
-          radius="pill"
-          onClick={() => {
-            setErrorInfo(null);
-            setPaletteOpen(true);
-          }}
-          aria-label="打开统一 AI Copilot"
-          className="pointer-events-auto h-[44px] cursor-pointer"
-          contentClassName="gap-2 px-3.5"
-        >
-          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#007AFF] text-white shadow-[0_2px_8px_rgba(0,122,255,0.4)] dark:bg-[#0A84FF]">
-            <Sparkles className="h-3.5 w-3.5" />
-          </span>
-          <span className="text-[13px] font-semibold tracking-tight lg-text-primary">
-            AI
-          </span>
-          {clarification && (
-            <span className="h-2 w-2 rounded-full bg-amber-500" />
-          )}
-        </LiquidGlassSurface>
-      </div>
+          </LiquidGlassSurface>
+        </div>
+      )}
 
       {/* Unified AI Copilot Floating Glass Command Palette */}
       {paletteOpen &&
@@ -466,15 +433,15 @@ export function AiAdjustmentBar({
                     <Sparkles className="h-3.5 w-3.5" />
                   </span>
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="text-sm font-semibold tracking-tight lg-text-primary">
+                    <div className="flex items-center gap-1.5 sm:gap-2">
+                      <span className="whitespace-nowrap text-sm font-semibold tracking-tight lg-text-primary">
                         AI Copilot
                       </span>
-                      <GlassBadge variant="info" size="sm">
+                      <GlassBadge variant="info" size="sm" className="shrink-0">
                         一框多意图
                       </GlassBadge>
                       {replayMode && (
-                        <GlassBadge variant="purple" size="sm" dot>
+                        <GlassBadge variant="purple" size="sm" dot className="shrink-0">
                           离线回放
                         </GlassBadge>
                       )}
@@ -482,7 +449,7 @@ export function AiAdjustmentBar({
                   </div>
                 </div>
 
-                <div className="flex shrink-0 items-center gap-1.5">
+                <div className="flex shrink-0 items-center gap-1">
                   {hasActiveSession && (
                     <GlassButton
                       variant="ghost"
@@ -490,7 +457,7 @@ export function AiAdjustmentBar({
                       icon={<RotateCcw className="h-3.5 w-3.5" />}
                       onClick={handleResetConversation}
                     >
-                      清空对话重新开始
+                      <span className="hidden sm:inline">清空对话</span>重新开始
                     </GlassButton>
                   )}
                   <button

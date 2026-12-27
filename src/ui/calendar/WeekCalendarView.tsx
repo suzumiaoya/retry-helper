@@ -52,6 +52,7 @@ import type {
   ValidationResult,
 } from '@/core/types';
 import { useAppStore } from '@/store/useAppStore';
+import { MobileAgendaView } from '@/ui/calendar/MobileAgendaView';
 import {
   BLOCK_STATUS_META,
   ConfirmDialog,
@@ -429,6 +430,7 @@ export function WeekCalendarView({
   const deleteBlock = useAppStore((s) => s.deleteBlock);
   const copyBlockToDate = useAppStore((s) => s.copyBlockToDate);
   const clearDayBlocks = useAppStore((s) => s.clearDayBlocks);
+  const undoLastSnapshot = useAppStore((s) => s.undoLastSnapshot);
 
   const displayBlocks = pendingPlan ? pendingPlan.blocks : committedBlocks;
   const displayTasks = pendingPlan?.previewMutations?.tasks ?? tasks;
@@ -463,9 +465,9 @@ export function WeekCalendarView({
   const weekSunday = weekDays[6].date;
   const today = useMemo(() => new Date(), []);
 
-  // Mobile responsive Single-Day / Week-Glance mode (< 768px)
+  // Mobile responsive Agenda / Single-Day Timeline / Week-Glance mode (< 768px)
   const isMobile = useIsMobileViewport();
-  const [mobileViewMode, setMobileViewMode] = useState<'day' | 'week'>('day');
+  const [mobileViewMode, setMobileViewMode] = useState<'agenda' | 'day' | 'week'>('agenda');
   const [selectedDayIndex, setSelectedDayIndex] = useState<number>(() => {
     const idx = getDayOfWeek(new Date()) - 1;
     return clamp(idx, 0, 6);
@@ -493,7 +495,9 @@ export function WeekCalendarView({
     };
   }, [weekDays]);
 
+  const isMobileAgendaView = isMobile && mobileViewMode === 'agenda';
   const isMobileDayView = isMobile && mobileViewMode === 'day';
+  const isMobileSingleDayHeader = isMobile && mobileViewMode !== 'week';
   const hourHeightPx = isMobileDayView
     ? MOBILE_DAY_HOUR_HEIGHT_PX
     : HOUR_HEIGHT_PX;
@@ -901,6 +905,62 @@ export function WeekCalendarView({
     });
   };
 
+  const openQuickAddForSlot = (
+    dayIdx: number,
+    startMin: number,
+    endMin: number,
+    tab: 'fixed' | 'task' = 'fixed',
+  ) => {
+    if (isPreviewMode) {
+      toast.info('当前正在预览草稿方案，请先确认或放弃待确认方案后再新建');
+      return;
+    }
+    const dateStr = weekDays[clamp(dayIdx, 0, 6)].dateStr;
+    const dur = Math.max(30, Math.min(240, endMin - startMin));
+    setQuickAdd({
+      dayIndex: clamp(dayIdx, 0, 6),
+      dateStr,
+      startMin,
+      endMin,
+      anchorX: 24,
+      anchorY: 160,
+      tab,
+      fixedTitle: '',
+      fixedType: 'personal',
+      fixedAllDay: false,
+      fixedCourseId: '',
+      taskTitle: '',
+      taskCourseId: '',
+      taskMinutes: dur,
+      taskPriority: 'medium',
+      taskHasDeadline: true,
+      taskDeadlineDate: dateStr,
+      error: null,
+    });
+  };
+
+  const handleQuickToggleBlockComplete = (block: Block) => {
+    if (isPreviewMode) return;
+    const taskTitle = taskMap.get(block.taskId)?.title ?? '排程块';
+    if (block.status === 'completed') {
+      uncompleteBlock(block.id);
+      toast.withUndo(`已取消「${taskTitle}」完成状态`, () => {
+        const res = undoLastSnapshot();
+        if (res.ok) toast.info('已恢复完成状态');
+      });
+    } else {
+      const plannedDur = Math.max(
+        15,
+        Math.round(minutesBetween(block.startTime, block.endTime)),
+      );
+      completeBlock(block.id, block.actualMinutes ?? plannedDur);
+      toast.withUndo(`已打卡完成「${taskTitle}」`, () => {
+        const res = undoLastSnapshot();
+        if (res.ok) toast.info('已撤销打卡');
+      });
+    }
+  };
+
   const handleQuickAddSubmit = (autoScheduleTask = false) => {
     if (!quickAdd) return;
 
@@ -1196,10 +1256,14 @@ export function WeekCalendarView({
         newEndIso,
       );
       if (res.ok) {
-        toast.success(
+        toast.withUndo(
           current.mode === 'resize'
             ? '已调整时长并自动锁定'
             : '已移动排程块并自动锁定',
+          () => {
+            const u = useAppStore.getState().undoLastSnapshot();
+            if (u.ok) toast.info('已撤销块位置调整');
+          },
         );
       } else {
         toast.error(res.error ?? '目标位置违反硬约束', '放置被拒绝');
@@ -1505,7 +1569,7 @@ export function WeekCalendarView({
   return (
     <div
       className={`lg-mobile-calendar-shell relative flex h-full w-full min-w-0 flex-col overflow-hidden pr-2.5 pl-2.5 transition-[padding-left] duration-200 md:pt-[68px] md:pr-3 md:pb-3 md:pl-3 ${
-        sidebarOpen ? 'lg:pl-[260px]' : ''
+        sidebarOpen ? 'lg:pl-[308px]' : ''
       }`}
     >
       {/* Subtle draft-preview top accent bar */}
@@ -1518,23 +1582,23 @@ export function WeekCalendarView({
 
       {/* Clean Apple macOS Tahoe Rounded Calendar Workspace Card sitting cleanly beside floating sidebar & below floating top islands */}
       <div className="lg-calendar-card relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-[20px]">
-        {/* Mobile Single-Day Header & Horizontal Mon-Sun Pill Selector (< 768px) */}
+        {/* Mobile Agenda / Single-Day / Week Header & Horizontal Mon-Sun Pill Selector (< 768px) */}
         {isMobile ? (
           <div
             className="lg-divider z-20 shrink-0 border-b"
             style={{ backgroundColor: 'var(--lg-calendar-header-bg)' }}
           >
-            {/* Compact Utility Strip: Selected Day Meta + 日/周 Toggle + Quick Actions */}
-            <div className="flex items-center justify-between gap-2 px-3 pt-2.5 pb-1.5">
-              <div className="flex min-w-0 items-center gap-2">
+            {/* Compact Utility Strip: Selected Day Meta + 今日/时间轴/周 Toggle + Quick Actions */}
+            <div className="flex items-center justify-between gap-1.5 px-3 pt-2.5 pb-1.5">
+              <div className="flex min-w-0 items-center gap-1.5">
                 <span className="truncate text-[13px] font-semibold tracking-tight tabular-nums lg-text-primary">
-                  {isMobileDayView
+                  {isMobileSingleDayHeader
                     ? `${activeDay.monthDay} · ${activeDay.label}`
-                    : `第 ${selectedWeek} 周总览`}
+                    : `第 ${selectedWeek} 周`}
                 </span>
-                {isMobileDayView && (
+                {isMobileSingleDayHeader && (
                   <span
-                    className={`shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-semibold tabular-nums ${
+                    className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
                       activeDayOverCap
                         ? 'bg-[#FF3B30]/14 text-[#C92218] dark:bg-[#FF453A]/20 dark:text-[#FF8A82]'
                         : 'bg-[#007AFF]/10 text-[#0066D6] dark:bg-[#0A84FF]/20 dark:text-[#66B2FF]'
@@ -1552,26 +1616,38 @@ export function WeekCalendarView({
               >
                 <div
                   role="group"
-                  aria-label="切换日视图或周视图"
+                  aria-label="切换今日、时间轴或周视图"
                   className="lg-nav-track inline-flex rounded-full p-0.5"
                 >
                   <button
                     type="button"
+                    aria-pressed={mobileViewMode === 'agenda'}
+                    onClick={() => setMobileViewMode('agenda')}
+                    className={`cursor-pointer rounded-full px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap transition-all ${
+                      mobileViewMode === 'agenda'
+                        ? 'lg-nav-pill-active'
+                        : 'lg-text-secondary'
+                    }`}
+                  >
+                    今日
+                  </button>
+                  <button
+                    type="button"
                     aria-pressed={mobileViewMode === 'day'}
                     onClick={() => setMobileViewMode('day')}
-                    className={`cursor-pointer rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition-all ${
+                    className={`cursor-pointer rounded-full px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap transition-all ${
                       mobileViewMode === 'day'
                         ? 'lg-nav-pill-active'
                         : 'lg-text-secondary'
                     }`}
                   >
-                    日
+                    时间轴
                   </button>
                   <button
                     type="button"
                     aria-pressed={mobileViewMode === 'week'}
                     onClick={() => setMobileViewMode('week')}
-                    className={`cursor-pointer rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition-all ${
+                    className={`cursor-pointer rounded-full px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap transition-all ${
                       mobileViewMode === 'week'
                         ? 'lg-nav-pill-active'
                         : 'lg-text-secondary'
@@ -1580,17 +1656,6 @@ export function WeekCalendarView({
                     周
                   </button>
                 </div>
-
-                <button
-                  type="button"
-                  disabled={isPreviewMode}
-                  onClick={() => openNewFixedEventModal(activeDay.dateStr)}
-                  title="新增固定占位事件"
-                  aria-label="新增固定占位"
-                  className="lg-btn lg-btn-ghost h-7 w-7 rounded-full p-0"
-                >
-                  <CalendarPlus className="h-3.5 w-3.5" />
-                </button>
 
                 <button
                   type="button"
@@ -1608,8 +1673,8 @@ export function WeekCalendarView({
               </div>
             </div>
 
-            {/* Horizontal 7-Day Mon-Sun Pill Selector Strip (Single-Day Mode) */}
-            {isMobileDayView ? (
+            {/* Horizontal 7-Day Mon-Sun Pill Selector Strip (Agenda & Single-Day Timeline Modes) */}
+            {isMobileSingleDayHeader ? (
               <div
                 role="tablist"
                 aria-label="选择星期"
@@ -1855,44 +1920,87 @@ export function WeekCalendarView({
           </div>
         )}
 
-        {/* All-Day Fixed Events Row (pinned cleanly below header when present) */}
-        {hasAnyAllDay &&
-          (!isMobileDayView ||
-            allDayFixedByDay[clamp(selectedDayIndex, 0, 6)].length > 0) && (
-            <div
-              className="lg-divider grid shrink-0 border-b bg-black/[0.02] dark:bg-white/[0.03]"
-              style={{
-                gridTemplateColumns: `${timeGutterWidth}px repeat(${visibleDays.length}, minmax(0, 1fr))`,
-              }}
-            >
-              <div className="lg-divider flex items-center justify-center border-r px-1 py-1 text-[10px] lg-text-muted">
-                全天
-              </div>
-              {visibleDays.map(({ day, dayIdx }) => (
+        {isMobileAgendaView ? (
+          <MobileAgendaView
+            day={activeDay}
+            isToday={isSameLocalDate(activeDay.date, today)}
+            nowMinutes={nowMinutes}
+            dailyStartMin={dailyStartMin}
+            dailyEndMin={dailyEndMin}
+            effectiveDailyCap={effectiveDailyCap}
+            dayScheduledMinutes={activeDayMins}
+            isPreviewMode={isPreviewMode}
+            courses={coursesByDay[clamp(selectedDayIndex, 0, 6)]}
+            timedFixed={timedFixedByDay[clamp(selectedDayIndex, 0, 6)]}
+            allDayFixed={allDayFixedByDay[clamp(selectedDayIndex, 0, 6)]}
+            blocks={blocksByDay[clamp(selectedDayIndex, 0, 6)]}
+            unavailable={unavailableByDay[clamp(selectedDayIndex, 0, 6)]}
+            courseMap={courseMap}
+            taskMap={taskMap}
+            onSelectCourseSlot={(item) => {
+              setQuickAdd(null);
+              setSelectedCourseSlot(item);
+            }}
+            onSelectFixedEvent={(ev) => {
+              setQuickAdd(null);
+              openEditFixedEventModal(ev);
+            }}
+            onSelectBlock={(blk) => openBlockDetail(blk)}
+            onQuickToggleBlockComplete={handleQuickToggleBlockComplete}
+            onScheduleGap={(startMin, endMin) =>
+              openQuickAddForSlot(selectedDayIndex, startMin, endMin, 'fixed')
+            }
+            onOpenNewFixedEvent={() => openNewFixedEventModal(activeDay.dateStr)}
+            onQuickAddTask={() =>
+              openQuickAddForSlot(
+                selectedDayIndex,
+                clamp(dailyStartMin, 8 * 60, 20 * 60),
+                clamp(dailyStartMin + 90, 9 * 60, 21 * 60 + 30),
+                'task',
+              )
+            }
+            onSwitchToTimeline={() => setMobileViewMode('day')}
+          />
+        ) : (
+          <>
+            {/* All-Day Fixed Events Row (pinned cleanly below header when present) */}
+            {hasAnyAllDay &&
+              (!isMobileDayView ||
+                allDayFixedByDay[clamp(selectedDayIndex, 0, 6)].length > 0) && (
                 <div
-                  key={day.dateStr}
-                  className="lg-divider flex min-w-0 flex-col gap-0.5 border-r p-1 last:border-r-0"
+                  className="lg-divider grid shrink-0 border-b bg-black/[0.02] dark:bg-white/[0.03]"
+                  style={{
+                    gridTemplateColumns: `${timeGutterWidth}px repeat(${visibleDays.length}, minmax(0, 1fr))`,
+                  }}
                 >
-                  {allDayFixedByDay[dayIdx].map((ev) => (
-                    <button
-                      key={ev.id}
-                      type="button"
-                      onClick={() => openEditFixedEventModal(ev)}
-                      className="lg-fixed-block cursor-pointer truncate px-1.5 py-0.5 text-left text-[10px] font-medium"
-                      title={`${ev.title}（全天 · 点击编辑）`}
+                  <div className="lg-divider flex items-center justify-center border-r px-1 py-1 text-[10px] lg-text-muted">
+                    全天
+                  </div>
+                  {visibleDays.map(({ day, dayIdx }) => (
+                    <div
+                      key={day.dateStr}
+                      className="lg-divider flex min-w-0 flex-col gap-0.5 border-r p-1 last:border-r-0"
                     >
-                      {ev.title}
-                    </button>
+                      {allDayFixedByDay[dayIdx].map((ev) => (
+                        <button
+                          key={ev.id}
+                          type="button"
+                          onClick={() => openEditFixedEventModal(ev)}
+                          className="lg-fixed-block cursor-pointer truncate px-1.5 py-0.5 text-left text-[10px] font-medium"
+                          title={`${ev.title}（全天 · 点击编辑）`}
+                        >
+                          {ev.title}
+                        </button>
+                      ))}
+                    </div>
                   ))}
                 </div>
-              ))}
-            </div>
-          )}
+              )}
 
-        {/* Internal Scrollable Time Grid Body (pb-16 clears floating AI pill on mobile; pb-24 clears Spotlight pill on desktop) */}
-        <div className="lg-scroll relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto pt-[6px] pb-16 md:pb-24">
-          <div
-            className="relative grid"
+            {/* Internal Scrollable Time Grid Body (pb-20 clears mobile AI pill; md:pb-4 frees desktop 21:00–23:00 viewport) */}
+            <div className="lg-scroll relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto pt-[6px] pb-20 md:pb-4">
+              <div
+                className="relative grid"
             style={{
               gridTemplateColumns: `${timeGutterWidth}px minmax(0, 1fr)`,
               height: `${totalGridHeight}px`,
@@ -2352,6 +2460,8 @@ export function WeekCalendarView({
           </div>
         </div>
         </div>
+          </>
+        )}
 
         {/* Welcoming Empty State Overlay (when 0 courses & 0 tasks) */}
         {showEmptyWelcome && (

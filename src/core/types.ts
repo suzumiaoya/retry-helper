@@ -373,7 +373,7 @@ export const DEFAULT_LLM_CONFIG: LlmConfig = {
   apiKey: '',
   replayMode: false,
   sendTeacherName: false,
-  timeoutMs: 20000,
+  timeoutMs: 60000,
 };
 
 export interface UiPreferences {

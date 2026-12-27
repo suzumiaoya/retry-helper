@@ -103,6 +103,7 @@ JSON Schema:
 
 【关键追问澄清规则 — 严禁瞎猜】
 - 当复合需求中存在关键信息缺失或歧义时（例如用户只说“第一节 8:20、最后一节 21:30、第一周在 9 月初”，但未明确具体哪一天开学、每节课多少分钟、课间与午休/晚课边界；或未明确关键考试日期），严禁凭空猜测或胡乱编造！
+- 仅当上下文课表中确实存在对应星期/节次的已有课程时段时，才允许输出 "cancel_course_slot"；若用户提到临时实验/讲座调课但在当前课表中无对应原始时段，请仅用 "add_fixed_event"（eventType="reschedule" 或 "makeup"）记录调整后的新时段，切勿伪造不存在的停课动作。
 - 必须返回 "status": "need_clarification"，"understood": true，在 "actions" 中保留已经明确的部分（若尚未有可确定动作则为空数组 []），并在 "questions" 中列出 1~3 个精准、简短的中文问题追问用户。
 - 收到用户在多轮 conversationHistory 中的补充回答后，结合上下文一次性输出完整、可直接应用的 "status": "ready" 计划。
 - 若输入完全无法理解（如乱码或与学习日程无关），返回 "status": "unrecognized", "understood": false, "actions": []。
@@ -1985,7 +1986,7 @@ export async function callLlm<T>(
   const url = buildChatCompletionsUrl(baseUrl);
   const timeoutMs = Math.max(
     1_000,
-    Math.min(120_000, Math.round(config.timeoutMs || 20_000))
+    Math.min(120_000, Math.round(config.timeoutMs || 60_000))
   );
 
   // NFR-1 & NFR-8: At most 2 attempts (1 initial + 1 retry)
@@ -2031,7 +2032,7 @@ export async function callLlm<T>(
         ok: false,
         reason: transport.reason,
         message: isVisionUnsupported
-          ? '当前所选模型不支持图片/视觉识别（接口返回 400）。请在「设置 → 大模型」切换支持视觉的多模态模型（如 gpt-4o / qwen-vl / gemini / claude 等），或移除截图后直接粘贴通知文字解析。'
+          ? '当前所选模型不支持图片/视觉识别（接口返回 400）。请在「设置 → AI 与隐私」切换支持视觉的多模态模型（如 gpt-4o / qwen-vl / gemini / claude 等），或移除截图后直接粘贴通知文字解析。'
           : transport.message,
         step: 'network_request',
       };
