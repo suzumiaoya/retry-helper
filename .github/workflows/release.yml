@@ -10,6 +10,11 @@ on:
         description: "Release tag name (e.g. v1.0.1; defaults to v1.0.1-build.<run_number>)"
         required: false
         type: string
+      android_only:
+        description: "Only rebuild and upload signed Android APK to the specified release tag"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -82,6 +87,7 @@ jobs:
   build-web:
     name: Build & Upload Web Bundle
     needs: [test, create-release]
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.android_only) }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -130,6 +136,7 @@ jobs:
   build-tauri:
     name: Build Desktop (${{ matrix.name }})
     needs: [test, create-release]
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.android_only) }}
     strategy:
       fail-fast: false
       matrix:
@@ -373,6 +380,11 @@ jobs:
         run: tauri android build --apk --target aarch64
 
       - name: Align and sign Android APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
         run: |
           set -euo pipefail
           TAG="${{ needs.create-release.outputs.tag_name }}"
@@ -393,30 +405,47 @@ jobs:
           fi
           echo "Using Android build-tools: ${BUILD_TOOLS_DIR}"
 
-          KEYSTORE="/tmp/smartschedule-release.jks"
+          KEYSTORE="/tmp/smartschedule-release.keystore"
           ALIGNED_APK="/tmp/smartschedule-aligned.apk"
           SIGNED_APK="SmartSchedule-android-arm64-${TAG}.apk"
           rm -f "$KEYSTORE" "$ALIGNED_APK" "$SIGNED_APK"
+          trap 'rm -f "$KEYSTORE" "$ALIGNED_APK"' EXIT
 
-          keytool -genkeypair -v \
-            -keystore "$KEYSTORE" \
-            -storepass "smartschedule-ci-keystore" \
-            -keypass "smartschedule-ci-keystore" \
-            -alias "smartschedule" \
-            -keyalg RSA \
-            -keysize 2048 \
-            -validity 10000 \
-            -dname "CN=SmartSchedule, OU=SoftwareEngineering, O=SmartSchedule, L=Beijing, S=Beijing, C=CN"
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            if [ -z "${ANDROID_KEYSTORE_PASS:-}" ]; then
+              echo "ERROR: ANDROID_KEYSTORE_BASE64 is set but ANDROID_KEYSTORE_PASS is empty" >&2
+              exit 1
+            fi
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > "$KEYSTORE"
+            KS_ALIAS="${ANDROID_KEY_ALIAS:-smartschedule}"
+            KS_PASS="$ANDROID_KEYSTORE_PASS"
+            KEY_PASS="${ANDROID_KEY_PASS:-$ANDROID_KEYSTORE_PASS}"
+            echo "Using persistent release keystore from GitHub Secrets"
+          else
+            echo "WARNING: ANDROID_KEYSTORE_BASE64 not configured; falling back to ephemeral CI keystore" >&2
+            KS_ALIAS="smartschedule"
+            KS_PASS="smartschedule-ci-keystore"
+            KEY_PASS="smartschedule-ci-keystore"
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE" \
+              -storepass "$KS_PASS" \
+              -keypass "$KEY_PASS" \
+              -alias "$KS_ALIAS" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=SmartSchedule, OU=SoftwareEngineering, O=SmartSchedule, L=Beijing, S=Beijing, C=CN"
+          fi
 
           "${BUILD_TOOLS_DIR}/zipalign" -f -v -p 4 "$UNSIGNED_APK" "$ALIGNED_APK"
-          "${BUILD_TOOLS_DIR}/apksigner" sign \
+          KS_PASS="$KS_PASS" KEY_PASS="$KEY_PASS" "${BUILD_TOOLS_DIR}/apksigner" sign \
             --ks "$KEYSTORE" \
-            --ks-key-alias "smartschedule" \
-            --ks-pass "pass:smartschedule-ci-keystore" \
-            --key-pass "pass:smartschedule-ci-keystore" \
+            --ks-key-alias "$KS_ALIAS" \
+            --ks-pass "env:KS_PASS" \
+            --key-pass "env:KEY_PASS" \
             --out "$SIGNED_APK" \
             "$ALIGNED_APK"
-          "${BUILD_TOOLS_DIR}/apksigner" verify --verbose "$SIGNED_APK"
+          "${BUILD_TOOLS_DIR}/apksigner" verify --verbose --print-certs "$SIGNED_APK"
 
           rm -f "$KEYSTORE" "$ALIGNED_APK"
           echo "apk_file=${SIGNED_APK}" >> "$GITHUB_ENV"
@@ -444,6 +473,7 @@ jobs:
   publish-release:
     name: Publish GitHub Release
     needs: [create-release, build-web, build-tauri, build-android]
+    if: ${{ always() && needs.create-release.result == 'success' && needs.build-android.result == 'success' && (needs.build-web.result == 'success' || needs.build-web.result == 'skipped') && (needs.build-tauri.result == 'success' || needs.build-tauri.result == 'skipped') }}
     runs-on: ubuntu-latest
     steps:
       - name: Publish draft release
