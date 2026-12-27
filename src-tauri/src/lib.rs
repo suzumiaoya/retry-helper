@@ -172,6 +172,15 @@ fn resolve_data_file_path(
     Ok(storage_dir.join(file_name))
 }
 
+fn validate_http_url(url: &str) -> Result<&str, String> {
+    let trimmed = url.trim();
+    if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+        Ok(trimmed)
+    } else {
+        Err("无效的接口地址：仅支持 http:// 或 https://".to_string())
+    }
+}
+
 /// Proxies an OpenAI-compatible JSON POST request natively from Rust to avoid
 /// browser CORS restrictions in the desktop application.
 #[tauri::command]
@@ -181,10 +190,7 @@ async fn llm_proxy_request(
     body_json: String,
     timeout_ms: u64,
 ) -> Result<String, String> {
-    let trimmed_url = url.trim();
-    if !(trimmed_url.starts_with("https://") || trimmed_url.starts_with("http://")) {
-        return Err("无效的接口地址：仅支持 http:// 或 https://".to_string());
-    }
+    let trimmed_url = validate_http_url(&url)?;
 
     let _: serde_json::Value = serde_json::from_str(&body_json)
         .map_err(|e| format!("请求体 JSON 格式无效: {e}"))?;
@@ -230,6 +236,69 @@ async fn llm_proxy_request(
         let preview: String = response_text.chars().take(400).collect();
         let reason = status.canonical_reason().unwrap_or("Error");
         return Err(format!("HTTP {} {}: {}", status.as_u16(), reason, preview));
+    }
+
+    Ok(response_text)
+}
+
+/// Fetches available LLM models from an OpenAI-compatible `/models` endpoint
+/// natively from Rust to avoid browser CORS restrictions on desktop and mobile.
+#[tauri::command]
+async fn llm_fetch_models(
+    url: String,
+    api_key: String,
+    timeout_ms: u64,
+) -> Result<String, String> {
+    let trimmed_url = validate_http_url(&url)?;
+
+    let effective_timeout_ms = timeout_ms.clamp(1_000, 30_000);
+    let timeout = Duration::from_millis(effective_timeout_ms);
+
+    let client = reqwest::Client::builder()
+        .timeout(timeout)
+        .build()
+        .map_err(|e| format!("初始化 HTTP 客户端失败: {e}"))?;
+
+    let mut request = client
+        .get(trimmed_url)
+        .header("Accept", "application/json");
+
+    let trimmed_key = api_key.trim();
+    if !trimmed_key.is_empty() {
+        request = request.header("Authorization", format!("Bearer {trimmed_key}"));
+    }
+
+    let response = tokio::time::timeout(timeout, request.send())
+        .await
+        .map_err(|_| format!("获取模型列表超时（超过 {effective_timeout_ms}ms）"))?
+        .map_err(|e| {
+            if e.is_timeout() {
+                format!("获取模型列表超时（超过 {effective_timeout_ms}ms）")
+            } else if e.is_connect() {
+                format!("无法连接到大模型服务: {e}")
+            } else {
+                format!("获取模型列表网络请求失败: {e}")
+            }
+        })?;
+
+    let status = response.status();
+    let response_text = tokio::time::timeout(timeout, response.text())
+        .await
+        .map_err(|_| format!("读取模型列表响应超时（超过 {effective_timeout_ms}ms）"))?
+        .map_err(|e| format!("读取模型列表响应失败: {e}"))?;
+
+    if !status.is_success() {
+        let preview: String = response_text.chars().take(400).collect();
+        let reason = status.canonical_reason().unwrap_or("Error");
+        if preview.trim().is_empty() {
+            return Err(format!("获取模型列表失败：HTTP {} {}", status.as_u16(), reason));
+        }
+        return Err(format!(
+            "获取模型列表失败：HTTP {} {}：{}",
+            status.as_u16(),
+            reason,
+            preview
+        ));
     }
 
     Ok(response_text)
@@ -364,6 +433,7 @@ pub fn run() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             llm_proxy_request,
+            llm_fetch_models,
             read_local_data,
             write_local_data,
             delete_local_data,
@@ -455,5 +525,20 @@ mod tests {
         assert_eq!(fs::read_to_string(&test_path).unwrap(), r#"{"version":2}"#);
 
         let _ = fs::remove_file(&test_path);
+    }
+
+    #[test]
+    fn validate_http_url_accepts_http_and_https_only() {
+        assert_eq!(
+            validate_http_url("  https://api.deepseek.com/v1/models  ").unwrap(),
+            "https://api.deepseek.com/v1/models"
+        );
+        assert_eq!(
+            validate_http_url("http://localhost:11434/v1/models").unwrap(),
+            "http://localhost:11434/v1/models"
+        );
+        assert!(validate_http_url("").is_err());
+        assert!(validate_http_url("ftp://example.com/models").is_err());
+        assert!(validate_http_url("file:///etc/passwd").is_err());
     }
 }
