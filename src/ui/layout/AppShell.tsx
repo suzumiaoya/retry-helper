@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  BookOpen,
   CalendarDays,
   Check,
   ChevronLeft,
@@ -15,6 +16,7 @@ import {
   PanelLeft,
   Radio,
   RefreshCw,
+  Settings,
   SlidersHorizontal,
   Sparkles,
   Sun,
@@ -131,7 +133,8 @@ export function AppShell() {
     );
   };
 
-  const moreMenuRef = useRef<HTMLDivElement>(null);
+  const desktopMoreMenuRef = useRef<HTMLDivElement>(null);
+  const mobileMoreMenuRef = useRef<HTMLDivElement>(null);
   const navTrackRef = useRef<HTMLDivElement>(null);
   const navThumbRef = useRef<HTMLSpanElement>(null);
   const tabButtonRefs = useRef<Record<ActiveTab, HTMLButtonElement | null>>({
@@ -184,7 +187,10 @@ export function AppShell() {
   useEffect(() => {
     if (!moreMenuOpen) return;
     const handlePointerDown = (e: MouseEvent) => {
-      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      const inDesktop = desktopMoreMenuRef.current?.contains(target) ?? false;
+      const inMobile = mobileMoreMenuRef.current?.contains(target) ?? false;
+      if (!inDesktop && !inMobile) {
         setMoreMenuOpen(false);
       }
     };
@@ -472,13 +478,201 @@ export function AppShell() {
   const navItems: Array<{
     id: ActiveTab;
     label: string;
+    icon: React.ReactNode;
     hasAlertDot?: boolean;
   }> = [
-    { id: 'calendar', label: '日程' },
-    { id: 'tasks', label: '任务', hasAlertDot: overdueCount > 0 },
-    { id: 'study', label: '学习' },
-    { id: 'settings', label: '设置' },
+    { id: 'calendar', label: '日程', icon: <CalendarDays className="h-[18px] w-[18px]" /> },
+    {
+      id: 'tasks',
+      label: '任务',
+      icon: <ListTodo className="h-[18px] w-[18px]" />,
+      hasAlertDot: overdueCount > 0,
+    },
+    { id: 'study', label: '学习', icon: <BookOpen className="h-[18px] w-[18px]" /> },
+    { id: 'settings', label: '设置', icon: <Settings className="h-[18px] w-[18px]" /> },
   ];
+
+  const activeTabIndex = Math.max(0, TAB_ORDER.indexOf(activeTab));
+
+  const renderMoreMenuPopover = () => (
+    <div
+      role="menu"
+      className="lg-popover lg-animate-popover absolute right-0 top-full z-50 mt-2.5 w-60 max-w-[calc(100vw-24px)] p-1.5"
+    >
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => {
+          setMoreMenuOpen(false);
+          setImportOpen(true);
+        }}
+        className="lg-menu-item"
+      >
+        <span className="flex items-center gap-2.5">
+          <Import className="h-4 w-4 text-[#007AFF] dark:text-[#0A84FF]" />
+          <span>导入课表</span>
+        </span>
+        <span className="text-[11px] lg-text-muted">ICS / CSV</span>
+      </button>
+
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => {
+          setMoreMenuOpen(false);
+          setConstraintsOpen(true);
+        }}
+        className="lg-menu-item"
+      >
+        <span className="flex items-center gap-2.5">
+          <SlidersHorizontal className="h-4 w-4 text-[#5856D6] dark:text-[#7D7AFF]" />
+          <span>排程约束</span>
+        </span>
+      </button>
+
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => {
+          setMoreMenuOpen(false);
+          setTaskDrawerOpen(true);
+        }}
+        className="lg-menu-item hidden md:flex"
+      >
+        <span className="flex items-center gap-2.5">
+          <ListTodo className="h-4 w-4 text-[#34C759] dark:text-[#30D158]" />
+          <span>任务侧栏</span>
+        </span>
+        {activeTaskCount > 0 && (
+          <span className="rounded-full bg-[#007AFF]/12 px-1.5 py-0.5 text-[10px] font-semibold text-[#0066D6] dark:bg-[#0A84FF]/22 dark:text-[#66B2FF]">
+            {activeTaskCount}
+          </span>
+        )}
+      </button>
+
+      <button
+        type="button"
+        role="menuitem"
+        onClick={handleFullWeekReschedule}
+        className="lg-menu-item"
+      >
+        <span className="flex items-center gap-2.5">
+          <RefreshCw className="h-4 w-4 text-[#007AFF] dark:text-[#0A84FF]" />
+          <span>整周重排</span>
+        </span>
+        <span className="text-[11px] lg-text-muted">第 {selectedWeek} 周</span>
+      </button>
+
+      <div className="lg-divider my-1.5 border-t" />
+
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => {
+          toggleTheme();
+        }}
+        className="lg-menu-item"
+      >
+        <span className="flex items-center gap-2.5">
+          {uiPreferences.theme === 'dark' ? (
+            <Sun className="h-4 w-4 text-[#FF9F0A]" />
+          ) : (
+            <Moon className="h-4 w-4 text-[#6E6E73]" />
+          )}
+          <span>浅色 / 深色</span>
+        </span>
+        <span className="text-[11px] lg-text-muted">
+          {uiPreferences.theme === 'dark' ? '深色' : '浅色'}
+        </span>
+      </button>
+
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => {
+          toggleVisualStyle();
+        }}
+        className="lg-menu-item"
+      >
+        <span className="flex items-center gap-2.5">
+          <Contrast className="h-4 w-4 text-[#AF52DE]" />
+          <span>液态玻璃 / 高对比</span>
+        </span>
+        <span className="text-[11px] lg-text-muted">
+          {uiPreferences.visualStyle === 'high-contrast' ? '高对比' : '玻璃'}
+        </span>
+      </button>
+
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => {
+          setMoreMenuOpen(false);
+          setRequestedSettingsSection({
+            section: 'appearance',
+            nonce: Date.now(),
+          });
+          setActiveTab('settings');
+        }}
+        className="lg-menu-item"
+      >
+        <span className="flex items-center gap-2.5">
+          <ImageIcon className="h-4 w-4 text-[#007AFF] dark:text-[#0A84FF]" />
+          <span>切换/自定义背景…</span>
+        </span>
+        <span className="text-[11px] lg-text-muted">
+          {wallpaperMode === 'custom'
+            ? '自定义'
+            : wallpaperMode === 'tahoe'
+              ? '山脊'
+              : '纯净'}
+        </span>
+      </button>
+
+      {/* Quiet Demo Tools Section */}
+      <div className="lg-divider my-1.5 border-t" />
+      <div className="px-3 pt-1 pb-0.5 text-[10px] font-medium tracking-wide lg-text-muted">
+        演示工具
+      </div>
+
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => {
+          setMoreMenuOpen(false);
+          setDemoConfirmOpen(true);
+        }}
+        className="lg-menu-item"
+      >
+        <span className="flex items-center gap-2.5">
+          <Sparkles className="h-4 w-4 text-[#007AFF] dark:text-[#0A84FF]" />
+          <span>加载示例课表</span>
+        </span>
+      </button>
+
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => void toggleReplayMode()}
+        className="lg-menu-item"
+      >
+        <span className="flex items-center gap-2.5">
+          <Radio className="h-4 w-4 text-[#FF9500]" />
+          <span>回放模式开关</span>
+        </span>
+        <span
+          className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+            llmConfig.replayMode
+              ? 'bg-[#34C759]/18 text-[#1C7C34] dark:text-[#6DE28A]'
+              : 'bg-black/[0.06] lg-text-muted dark:bg-white/[0.08]'
+          }`}
+        >
+          {llmConfig.replayMode && <Check className="h-2.5 w-2.5" />}
+          {llmConfig.replayMode ? '开启' : '关闭'}
+        </span>
+      </button>
+    </div>
+  );
 
   const isCalendarTab = activeTab === 'calendar';
   const hasNoticeBanner = Boolean(corruptBackupRaw || storageQuotaWarning);
@@ -519,8 +713,132 @@ export function AppShell() {
         </div>
       )}
 
-      {/* Floating Apple macOS Tahoe Liquid Glass Top Navigation Islands (3 separate capsules) */}
-      <header className="pointer-events-none fixed inset-x-0 top-3 z-30 px-4">
+      {/* iOS 26 Mobile Top Floating Liquid Glass Bar (< 768px) */}
+      <header className="pointer-events-none fixed inset-x-0 top-2.5 z-30 px-3 md:hidden">
+        <LiquidGlassSurface
+          radius="pill"
+          className="pointer-events-auto h-[44px] w-full"
+          contentClassName="justify-between gap-1.5 px-2.5"
+        >
+          {/* Left: Compact Week Navigator on Calendar, or Brand on other tabs */}
+          {isCalendarTab ? (
+            <div className="flex min-w-0 items-center gap-0.5">
+              <button
+                type="button"
+                aria-label="上一周"
+                disabled={selectedWeek <= 1}
+                onClick={() => setSelectedWeek((w) => Math.max(1, w - 1))}
+                className="lg-btn lg-btn-ghost h-7 w-7 shrink-0 p-0"
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+              <span className="shrink-0 px-0.5 text-[13px] font-semibold tracking-tight whitespace-nowrap tabular-nums lg-text-primary">
+                第{selectedWeek}周
+              </span>
+              <button
+                type="button"
+                aria-label="下一周"
+                disabled={selectedWeek >= 30}
+                onClick={() => setSelectedWeek((w) => Math.min(30, w + 1))}
+                className="lg-btn lg-btn-ghost h-7 w-7 shrink-0 p-0"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedWeek(derivedCurrentWeek);
+                  window.dispatchEvent(new CustomEvent('smart-schedule:jump-today'));
+                }}
+                aria-label="回到今天"
+                className={`lg-btn ml-0.5 h-6 shrink-0 px-2 text-[11px] font-semibold ${
+                  selectedWeek === derivedCurrentWeek
+                    ? 'lg-btn-ghost lg-text-secondary'
+                    : 'lg-btn-secondary'
+                }`}
+              >
+                今
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setActiveTab('calendar')}
+              className="flex min-w-0 cursor-pointer items-center gap-2"
+            >
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#007AFF] text-white shadow-[inset_0_1px_0.5px_rgba(255,255,255,0.5),0_2px_8px_rgba(0,122,255,0.4)] dark:bg-[#0A84FF]">
+                <CalendarDays className="h-3.5 w-3.5" />
+              </span>
+              <span className="truncate text-[13px] font-semibold tracking-tight lg-text-primary">
+                智能课表
+              </span>
+            </button>
+          )}
+
+          {/* Right: Compact 排程 + 撤销 + ··· */}
+          <div className="flex shrink-0 items-center gap-1">
+            <GlassButton
+              size="xs"
+              variant="primary"
+              icon={
+                pendingPlan ? (
+                  <span className="relative flex h-2 w-2">
+                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-white opacity-80" />
+                    <span className="relative inline-flex h-2 w-2 rounded-full bg-white" />
+                  </span>
+                ) : (
+                  <Sparkles className="h-3 w-3" />
+                )
+              }
+              onClick={handlePlanButtonClick}
+              className={`h-7 px-2.5 text-[11px] ${
+                pendingPlan
+                  ? 'shadow-[0_0_16px_-2px_rgba(0,122,255,0.65)]'
+                  : ''
+              }`}
+            >
+              {pendingPlan ? '待确认' : '排程'}
+            </GlassButton>
+
+            <button
+              type="button"
+              disabled={snapshots.length === 0}
+              onClick={handleUndo}
+              title={
+                snapshots.length > 0
+                  ? `撤销上一步（可撤销 ${snapshots.length} 步）`
+                  : '撤销上一步'
+              }
+              aria-label="撤销上一步"
+              className="lg-btn lg-btn-ghost relative h-7 w-7 shrink-0 p-0"
+            >
+              <Undo2 className="h-3.5 w-3.5" />
+              {snapshots.length > 0 && (
+                <span className="absolute -top-0.5 -right-0.5 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-[#007AFF] px-0.5 text-[8.5px] font-bold text-white shadow-xs dark:bg-[#0A84FF]">
+                  {snapshots.length}
+                </span>
+              )}
+            </button>
+
+            <div ref={mobileMoreMenuRef} className="relative">
+              <button
+                type="button"
+                aria-label="更多操作"
+                aria-expanded={moreMenuOpen}
+                aria-haspopup="menu"
+                onClick={() => setMoreMenuOpen((v) => !v)}
+                className="lg-btn lg-btn-ghost h-7 w-7 shrink-0 p-0"
+              >
+                <MoreHorizontal className="h-4 w-4" />
+              </button>
+              {moreMenuOpen && renderMoreMenuPopover()}
+            </div>
+          </div>
+        </LiquidGlassSurface>
+      </header>
+
+      {/* Floating Apple macOS Tahoe Liquid Glass Top Navigation Islands (Desktop >= 768px) */}
+      <header className="pointer-events-none fixed inset-x-0 top-3 z-30 hidden px-4 md:block">
         <div className="mx-auto grid max-w-[1880px] grid-cols-[1fr_auto_1fr] items-center gap-3">
           {/* Left Floating Liquid Glass Island: Brand Mark + Sidebar Toggle + Inline Week Navigator */}
           <LiquidGlassSurface
@@ -719,7 +1037,7 @@ export function AppShell() {
             )}
 
             {/* 3. More Menu Trigger & macOS Popover */}
-            <div ref={moreMenuRef} className="relative">
+            <div ref={desktopMoreMenuRef} className="relative">
               <button
                 type="button"
                 aria-label="更多操作"
@@ -731,189 +1049,7 @@ export function AppShell() {
                 <MoreHorizontal className="h-4 w-4" />
               </button>
 
-              {moreMenuOpen && (
-                <div
-                  role="menu"
-                  className="lg-popover lg-animate-popover absolute right-0 top-full z-50 mt-2.5 w-60 p-1.5"
-                >
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setMoreMenuOpen(false);
-                      setImportOpen(true);
-                    }}
-                    className="lg-menu-item"
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <Import className="h-4 w-4 text-[#007AFF] dark:text-[#0A84FF]" />
-                      <span>导入课表</span>
-                    </span>
-                    <span className="text-[11px] lg-text-muted">ICS / CSV</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setMoreMenuOpen(false);
-                      setConstraintsOpen(true);
-                    }}
-                    className="lg-menu-item"
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <SlidersHorizontal className="h-4 w-4 text-[#5856D6] dark:text-[#7D7AFF]" />
-                      <span>排程约束</span>
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setMoreMenuOpen(false);
-                      setTaskDrawerOpen(true);
-                    }}
-                    className="lg-menu-item"
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <ListTodo className="h-4 w-4 text-[#34C759] dark:text-[#30D158]" />
-                      <span>任务侧栏</span>
-                    </span>
-                    {activeTaskCount > 0 && (
-                      <span className="rounded-full bg-[#007AFF]/12 px-1.5 py-0.5 text-[10px] font-semibold text-[#0066D6] dark:bg-[#0A84FF]/22 dark:text-[#66B2FF]">
-                        {activeTaskCount}
-                      </span>
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={handleFullWeekReschedule}
-                    className="lg-menu-item"
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <RefreshCw className="h-4 w-4 text-[#007AFF] dark:text-[#0A84FF]" />
-                      <span>整周重排</span>
-                    </span>
-                    <span className="text-[11px] lg-text-muted">
-                      第 {selectedWeek} 周
-                    </span>
-                  </button>
-
-                  <div className="lg-divider my-1.5 border-t" />
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      toggleTheme();
-                    }}
-                    className="lg-menu-item"
-                  >
-                    <span className="flex items-center gap-2.5">
-                      {uiPreferences.theme === 'dark' ? (
-                        <Sun className="h-4 w-4 text-[#FF9F0A]" />
-                      ) : (
-                        <Moon className="h-4 w-4 text-[#6E6E73]" />
-                      )}
-                      <span>浅色 / 深色</span>
-                    </span>
-                    <span className="text-[11px] lg-text-muted">
-                      {uiPreferences.theme === 'dark' ? '深色' : '浅色'}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      toggleVisualStyle();
-                    }}
-                    className="lg-menu-item"
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <Contrast className="h-4 w-4 text-[#AF52DE]" />
-                      <span>液态玻璃 / 高对比</span>
-                    </span>
-                    <span className="text-[11px] lg-text-muted">
-                      {uiPreferences.visualStyle === 'high-contrast'
-                        ? '高对比'
-                        : '玻璃'}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setMoreMenuOpen(false);
-                      setRequestedSettingsSection({
-                        section: 'appearance',
-                        nonce: Date.now(),
-                      });
-                      setActiveTab('settings');
-                    }}
-                    className="lg-menu-item"
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <ImageIcon className="h-4 w-4 text-[#007AFF] dark:text-[#0A84FF]" />
-                      <span>切换/自定义背景…</span>
-                    </span>
-                    <span className="text-[11px] lg-text-muted">
-                      {wallpaperMode === 'custom'
-                        ? '自定义'
-                        : wallpaperMode === 'tahoe'
-                          ? '山脊'
-                          : '纯净'}
-                    </span>
-                  </button>
-
-                  {/* Quiet Demo Tools Section */}
-                  <div className="lg-divider my-1.5 border-t" />
-                  <div className="px-3 pt-1 pb-0.5 text-[10px] font-medium tracking-wide lg-text-muted">
-                    演示工具
-                  </div>
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setMoreMenuOpen(false);
-                      setDemoConfirmOpen(true);
-                    }}
-                    className="lg-menu-item"
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <Sparkles className="h-4 w-4 text-[#007AFF] dark:text-[#0A84FF]" />
-                      <span>加载示例课表</span>
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => void toggleReplayMode()}
-                    className="lg-menu-item"
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <Radio className="h-4 w-4 text-[#FF9500]" />
-                      <span>回放模式开关</span>
-                    </span>
-                    <span
-                      className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
-                        llmConfig.replayMode
-                          ? 'bg-[#34C759]/18 text-[#1C7C34] dark:text-[#6DE28A]'
-                          : 'bg-black/[0.06] lg-text-muted dark:bg-white/[0.08]'
-                      }`}
-                    >
-                      {llmConfig.replayMode && <Check className="h-2.5 w-2.5" />}
-                      {llmConfig.replayMode ? '开启' : '关闭'}
-                    </span>
-                  </button>
-                </div>
-              )}
+              {moreMenuOpen && renderMoreMenuPopover()}
             </div>
           </LiquidGlassSurface>
         </div>
@@ -921,7 +1057,7 @@ export function AppShell() {
 
       {/* Corrupt Storage or Quota Alert Notices (FR-601, NFR-6) */}
       {hasNoticeBanner && (
-        <div className="pointer-events-none fixed inset-x-0 top-[68px] z-25 mx-auto flex w-full max-w-[1440px] flex-col gap-2 px-4">
+        <div className="pointer-events-none fixed inset-x-0 top-[62px] z-25 mx-auto flex w-full max-w-[1440px] flex-col gap-2 px-3 md:top-[68px] md:px-4">
           {corruptBackupRaw && (
             <div className="lg-glass pointer-events-auto flex flex-wrap items-center justify-between gap-2 rounded-2xl border-rose-500/45 px-4 py-2 text-xs text-rose-800 dark:text-rose-200">
               <div className="flex items-center gap-2">
@@ -998,7 +1134,7 @@ export function AppShell() {
               hiddenCourseIds={hiddenCourseIds}
             />
 
-            {/* Bottom-Right Floating Liquid Glass Pill to Open Spacious Task Drawer */}
+            {/* Bottom-Right Floating Liquid Glass Pill to Open Spacious Task Drawer (Desktop >= 768px only) */}
             <LiquidGlassSurface
               as="button"
               type="button"
@@ -1006,7 +1142,7 @@ export function AppShell() {
               radius="pill"
               onClick={() => setTaskDrawerOpen(true)}
               title="打开任务侧栏"
-              className="fixed right-6 bottom-5 z-30 h-[42px] cursor-pointer"
+              className="fixed right-6 bottom-5 z-30 hidden h-[42px] cursor-pointer md:block"
               contentClassName="gap-2 px-3.5 text-xs font-semibold lg-text-primary"
             >
               <ListTodo className="h-3.5 w-3.5 text-[#007AFF] dark:text-[#0A84FF]" />
@@ -1024,7 +1160,7 @@ export function AppShell() {
               )}
             </LiquidGlassSurface>
 
-            {/* Bottom-Center Floating Liquid Glass Spotlight AI Command Pill */}
+            {/* Bottom-Center Floating Liquid Glass Spotlight AI Command Pill (Desktop) / Floating AI Pill (Mobile) */}
             <AiAdjustmentBar onApplied={() => setActiveTab('calendar')} />
           </div>
         )}
@@ -1032,7 +1168,7 @@ export function AppShell() {
         {activeTab === 'tasks' && (
           <div
             key="tasks"
-            className={`mx-auto flex w-full max-w-[1680px] flex-col px-4 pt-[76px] pb-12 sm:px-6 ${tabEnterClass}`}
+            className={`mx-auto flex w-full max-w-[1680px] flex-col px-3 pt-[64px] pb-24 sm:px-6 md:pt-[76px] md:pb-12 ${tabEnterClass}`}
           >
             <div className="mx-auto w-full max-w-[1200px]">
               <TaskPanel onNavigateToCalendar={() => setActiveTab('calendar')} />
@@ -1043,7 +1179,7 @@ export function AppShell() {
         {activeTab === 'study' && (
           <div
             key="study"
-            className={`mx-auto flex w-full max-w-[1680px] flex-col px-4 pt-[76px] pb-12 sm:px-6 ${tabEnterClass}`}
+            className={`mx-auto flex w-full max-w-[1680px] flex-col px-3 pt-[64px] pb-24 sm:px-6 md:pt-[76px] md:pb-12 ${tabEnterClass}`}
           >
             <StudyCardsView onNavigateToCalendar={() => setActiveTab('calendar')} />
           </div>
@@ -1052,12 +1188,72 @@ export function AppShell() {
         {activeTab === 'settings' && (
           <div
             key="settings"
-            className={`mx-auto flex w-full max-w-[1680px] flex-col px-4 pt-[76px] pb-12 sm:px-6 ${tabEnterClass}`}
+            className={`mx-auto flex w-full max-w-[1680px] flex-col px-3 pt-[64px] pb-24 sm:px-6 md:pt-[76px] md:pb-12 ${tabEnterClass}`}
           >
             <SettingsView requestedSection={requestedSettingsSection} />
           </div>
         )}
       </main>
+
+      {/* iOS 26 Floating Liquid Glass Bottom Tab Bar (< 768px) */}
+      <div className="pointer-events-none fixed inset-x-3 bottom-[max(12px,env(safe-area-inset-bottom))] z-40 h-[56px] md:hidden">
+        <LiquidGlassSurface
+          as="nav"
+          aria-label="底部导航"
+          variant="spotlight"
+          radius="pill"
+          className="pointer-events-auto h-full w-full"
+          contentClassName="p-1"
+        >
+          <div className="relative grid h-full w-full grid-cols-4 items-center">
+            {/* Smooth Sliding Active Glass Indicator */}
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-0 left-0 w-1/4 p-0.5 transition-transform duration-300 ease-[cubic-bezier(0.22,1.12,0.36,1)]"
+              style={{
+                transform: `translate3d(${activeTabIndex * 100}%, 0, 0)`,
+              }}
+            >
+              <span className="lg-nav-pill-active block h-full w-full rounded-full" />
+            </span>
+
+            {navItems.map((item) => {
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-current={active ? 'page' : undefined}
+                  onClick={() => setActiveTab(item.id)}
+                  className={`relative z-10 flex h-full cursor-pointer flex-col items-center justify-center gap-0.5 rounded-full transition-colors duration-150 ${
+                    active
+                      ? 'font-semibold text-[#007AFF] dark:text-[#66B2FF]'
+                      : 'font-medium lg-text-secondary'
+                  }`}
+                >
+                  <span className="relative inline-flex items-center justify-center">
+                    {item.icon}
+                    {item.hasAlertDot && (
+                      <span
+                        className="absolute -top-0.5 -right-1.5 h-2 w-2 rounded-full bg-[#FF3B30] ring-2 ring-white/80 dark:bg-[#FF453A] dark:ring-[#1c1c1e]"
+                        aria-label="存在已延期任务"
+                      />
+                    )}
+                    {!item.hasAlertDot &&
+                      item.id === 'tasks' &&
+                      activeTaskCount > 0 && (
+                        <span className="absolute -top-1 -right-2.5 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-[#007AFF] px-0.5 text-[8.5px] font-bold text-white dark:bg-[#0A84FF]">
+                          {activeTaskCount > 9 ? '9+' : activeTaskCount}
+                        </span>
+                      )}
+                  </span>
+                  <span className="text-[10px] leading-none">{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </LiquidGlassSurface>
+      </div>
 
       {/* Spacious On-Demand Task Drawer (440px) */}
       <GlassDrawer

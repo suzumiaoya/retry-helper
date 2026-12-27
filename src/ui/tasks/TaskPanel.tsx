@@ -704,7 +704,7 @@ export function TaskPanel({
       className={
         compact
           ? 'flex min-w-0 flex-col gap-3.5'
-          : 'mx-auto flex w-full max-w-6xl min-w-0 flex-col gap-4'
+          : 'mx-auto flex w-full max-w-6xl min-w-0 flex-col gap-4 pb-24 md:pb-0'
       }
     >
       {/* Clean Top Bar: Title (full mode) + AI Quick Toggle + New Task */}
@@ -848,7 +848,7 @@ export function TaskPanel({
 
       {/* Clean Filter Tabs + Minimal Course Filter Dropdown (with Workload Summary) */}
       <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-        <div className="lg-nav-track inline-flex w-fit max-w-full items-center gap-0.5 overflow-x-auto rounded-full p-1">
+        <div className="lg-nav-track lg-no-scrollbar inline-flex w-fit max-w-full items-center gap-0.5 overflow-x-auto rounded-full p-1">
           {filterTabs.map((tab) => {
             const active = activeFilter === tab.key;
             return (
@@ -903,7 +903,7 @@ export function TaskPanel({
 
       {/* Full-View Tidy 1-Row Course Workload Summary Strip (FR-206) — never shown as cramped pills in drawer */}
       {!compact && courseSummaries.length > 0 && (
-        <div className="lg-scroll flex items-center gap-2 overflow-x-auto pb-1">
+        <div className="lg-no-scrollbar flex items-center gap-2 overflow-x-auto pb-1">
           {courseSummaries.map(({ course, summary }) => {
             const selected = selectedCourseId === course.id;
             return (

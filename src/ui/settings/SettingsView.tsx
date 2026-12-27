@@ -610,8 +610,8 @@ export function SettingsView({ requestedSection }: SettingsViewProps = {}) {
   ];
 
   return (
-    <div className="mx-auto flex w-full max-w-[1160px] flex-col gap-4 pb-8 md:flex-row md:items-start">
-      {/* Left Frosted Sidebar (macOS System Settings Style) */}
+    <div className="mx-auto flex w-full max-w-[1160px] flex-col gap-4 pb-24 md:flex-row md:items-start md:pb-8">
+      {/* Left Frosted Sidebar on Desktop / Horizontal Pill Tab Strip on Mobile (<768px) */}
       <aside className="w-full shrink-0 md:sticky md:top-[72px] md:w-[232px]">
         <GlassCard padding="sm" elevated>
           <div className="mb-2 hidden px-2.5 pt-1 text-[11px] font-semibold tracking-wide lg-text-muted md:block">
@@ -619,7 +619,7 @@ export function SettingsView({ requestedSection }: SettingsViewProps = {}) {
           </div>
           <nav
             aria-label="设置分类"
-            className="flex flex-row gap-1 overflow-x-auto md:flex-col"
+            className="lg-no-scrollbar flex flex-row gap-1.5 overflow-x-auto py-0.5 md:flex-col md:gap-1 md:py-0"
           >
             {sidebarItems.map((item) => {
               const active = activeSection === item.id;
@@ -628,18 +628,18 @@ export function SettingsView({ requestedSection }: SettingsViewProps = {}) {
                   key={item.id}
                   type="button"
                   onClick={() => setActiveSection(item.id)}
-                  className={`lg-settings-nav-item shrink-0 md:w-full ${
+                  className={`lg-settings-nav-item !w-auto shrink-0 whitespace-nowrap rounded-full px-3 py-1.5 md:!w-full md:rounded-[11px] md:px-3 md:py-[0.55rem] ${
                     active ? 'lg-settings-nav-item-active' : ''
                   }`}
                 >
                   <span
-                    className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg shadow-xs ${item.accentBg}`}
+                    className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full shadow-xs md:h-7 md:w-7 md:rounded-lg ${item.accentBg}`}
                   >
                     {item.icon}
                   </span>
                   <span className="truncate">{item.label}</span>
                   {item.id === 'ai' && llmConfig.replayMode && (
-                    <span className="ml-auto h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" />
+                    <span className="ml-1 h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500 md:ml-auto" />
                   )}
                 </button>
               );
@@ -698,22 +698,22 @@ export function SettingsView({ requestedSection }: SettingsViewProps = {}) {
                 />
               </div>
 
-              <div className="lg-tile lg-scroll max-h-[340px] overflow-y-auto rounded-2xl">
+              <div className="lg-tile lg-scroll max-h-[340px] overflow-x-auto overflow-y-auto rounded-2xl">
                 <table className="w-full border-collapse text-left text-xs">
                   <thead className="sticky top-0 z-10 border-b border-black/[0.06] bg-[#f5f5f7] font-semibold lg-text-secondary dark:border-white/[0.08] dark:bg-[#262629]">
                     <tr>
-                      <th className="w-24 px-4 py-2.5">节次</th>
-                      <th className="px-4 py-2.5">开始时间</th>
-                      <th className="px-4 py-2.5">结束时间</th>
+                      <th className="w-20 px-2.5 py-2.5 whitespace-nowrap sm:w-24 sm:px-4">节次</th>
+                      <th className="px-2.5 py-2.5 sm:px-4">开始时间</th>
+                      <th className="px-2.5 py-2.5 sm:px-4">结束时间</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-black/[0.06] dark:divide-white/[0.08]">
                     {periodsDraft.map((p, idx) => (
                       <tr key={p.period}>
-                        <td className="px-4 py-2 font-medium lg-text-primary">
+                        <td className="px-2.5 py-2 font-medium whitespace-nowrap lg-text-primary sm:px-4">
                           第 {p.period} 节
                         </td>
-                        <td className="px-4 py-1.5">
+                        <td className="px-2 py-1.5 sm:px-4">
                           <input
                             type="time"
                             value={p.startTime}
@@ -725,10 +725,10 @@ export function SettingsView({ requestedSection }: SettingsViewProps = {}) {
                                 ),
                               );
                             }}
-                            className="lg-input h-8 max-w-[140px] px-2.5 text-xs"
+                            className="lg-input h-8 max-w-[140px] px-2 text-xs sm:px-2.5"
                           />
                         </td>
-                        <td className="px-4 py-1.5">
+                        <td className="px-2 py-1.5 sm:px-4">
                           <input
                             type="time"
                             value={p.endTime}
@@ -740,7 +740,7 @@ export function SettingsView({ requestedSection }: SettingsViewProps = {}) {
                                 ),
                               );
                             }}
-                            className="lg-input h-8 max-w-[140px] px-2.5 text-xs"
+                            className="lg-input h-8 max-w-[140px] px-2 text-xs sm:px-2.5"
                           />
                         </td>
                       </tr>
@@ -1065,9 +1065,10 @@ export function SettingsView({ requestedSection }: SettingsViewProps = {}) {
                       ]}
                     />
                   </div>
-                  <div className="grid grid-cols-3 gap-2">
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                     {slotKind === 'weekly' && (
                       <GlassSelect
+                        containerClassName="col-span-2 sm:col-span-1"
                         value={String(slotDayOfWeek)}
                         onChange={(e) =>
                           setSlotDayOfWeek(Number(e.target.value) as DayOfWeek)
@@ -1082,13 +1083,14 @@ export function SettingsView({ requestedSection }: SettingsViewProps = {}) {
                     )}
                     {slotKind === 'date' && (
                       <GlassInput
+                        containerClassName="col-span-2 sm:col-span-1"
                         type="date"
                         value={slotDate}
                         onChange={(e) => setSlotDate(e.target.value)}
                       />
                     )}
                     {slotKind === 'daily' && (
-                      <div className="flex items-center px-2 text-xs lg-text-muted">
+                      <div className="col-span-2 flex items-center px-2 text-xs lg-text-muted sm:col-span-1">
                         每天生效
                       </div>
                     )}
@@ -1320,7 +1322,7 @@ export function SettingsView({ requestedSection }: SettingsViewProps = {}) {
                   <Shield className="h-3.5 w-3.5 text-emerald-500" />
                   外发字段预览（与实际 LLM 请求体严格一致）
                 </div>
-                <div className="lg-tile lg-scroll max-h-56 overflow-y-auto rounded-2xl">
+                <div className="lg-tile lg-scroll max-h-56 overflow-x-auto overflow-y-auto rounded-2xl">
                   <table className="w-full border-collapse text-left text-xs">
                     <thead className="sticky top-0 z-10 border-b border-black/[0.06] bg-[#f5f5f7] text-[11px] font-semibold lg-text-secondary dark:border-white/[0.08] dark:bg-[#262629]">
                       <tr>
