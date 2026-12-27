@@ -684,7 +684,7 @@ export function AppShell() {
         : '';
 
   return (
-    <div className="relative flex h-screen w-full max-w-[100vw] flex-col overflow-hidden">
+    <div className="lg-app-viewport relative flex w-full max-w-[100vw] flex-col overflow-hidden">
       {/* True GPU-Accelerated WebGL2 Liquid Glass & Dynamic Wallpaper Canvas */}
       <WebGLLiquidGlassCanvas onFallbackChange={setWebglFallback} />
 
@@ -714,7 +714,7 @@ export function AppShell() {
       )}
 
       {/* iOS 26 Mobile Top Floating Liquid Glass Bar (< 768px) */}
-      <header className="pointer-events-none fixed inset-x-0 top-2.5 z-30 px-3 md:hidden">
+      <header className="lg-mobile-header pointer-events-none fixed inset-x-0 z-30 md:hidden">
         <LiquidGlassSurface
           radius="pill"
           className="pointer-events-auto h-[44px] w-full"
@@ -1057,7 +1057,7 @@ export function AppShell() {
 
       {/* Corrupt Storage or Quota Alert Notices (FR-601, NFR-6) */}
       {hasNoticeBanner && (
-        <div className="pointer-events-none fixed inset-x-0 top-[62px] z-25 mx-auto flex w-full max-w-[1440px] flex-col gap-2 px-3 md:top-[68px] md:px-4">
+        <div className="lg-mobile-notice-offset pointer-events-none fixed inset-x-0 z-25 mx-auto flex w-full max-w-[1440px] flex-col gap-2 px-3 md:top-[68px] md:px-4">
           {corruptBackupRaw && (
             <div className="lg-glass pointer-events-auto flex flex-wrap items-center justify-between gap-2 rounded-2xl border-rose-500/45 px-4 py-2 text-xs text-rose-800 dark:text-rose-200">
               <div className="flex items-center gap-2">
@@ -1108,8 +1108,8 @@ export function AppShell() {
       <main
         className={
           isCalendarTab
-            ? 'relative z-10 h-screen w-full overflow-hidden'
-            : 'lg-scroll relative z-10 h-screen w-full overflow-y-auto overflow-x-hidden'
+            ? 'relative z-10 min-h-0 flex-1 w-full overflow-hidden'
+            : 'lg-scroll relative z-10 min-h-0 flex-1 w-full overflow-y-auto overflow-x-hidden'
         }
       >
         {isCalendarTab && (
@@ -1168,7 +1168,7 @@ export function AppShell() {
         {activeTab === 'tasks' && (
           <div
             key="tasks"
-            className={`mx-auto flex w-full max-w-[1680px] flex-col px-3 pt-[64px] pb-24 sm:px-6 md:pt-[76px] md:pb-12 ${tabEnterClass}`}
+            className={`lg-mobile-tab-content mx-auto flex w-full max-w-[1680px] flex-col px-3 sm:px-6 md:pt-[76px] md:pb-12 ${tabEnterClass}`}
           >
             <div className="mx-auto w-full max-w-[1200px]">
               <TaskPanel onNavigateToCalendar={() => setActiveTab('calendar')} />
@@ -1179,7 +1179,7 @@ export function AppShell() {
         {activeTab === 'study' && (
           <div
             key="study"
-            className={`mx-auto flex w-full max-w-[1680px] flex-col px-3 pt-[64px] pb-24 sm:px-6 md:pt-[76px] md:pb-12 ${tabEnterClass}`}
+            className={`lg-mobile-tab-content mx-auto flex w-full max-w-[1680px] flex-col px-3 sm:px-6 md:pt-[76px] md:pb-12 ${tabEnterClass}`}
           >
             <StudyCardsView onNavigateToCalendar={() => setActiveTab('calendar')} />
           </div>
@@ -1188,7 +1188,7 @@ export function AppShell() {
         {activeTab === 'settings' && (
           <div
             key="settings"
-            className={`mx-auto flex w-full max-w-[1680px] flex-col px-3 pt-[64px] pb-24 sm:px-6 md:pt-[76px] md:pb-12 ${tabEnterClass}`}
+            className={`lg-mobile-tab-content mx-auto flex w-full max-w-[1680px] flex-col px-3 sm:px-6 md:pt-[76px] md:pb-12 ${tabEnterClass}`}
           >
             <SettingsView requestedSection={requestedSettingsSection} />
           </div>
@@ -1196,13 +1196,13 @@ export function AppShell() {
       </main>
 
       {/* iOS 26 Floating Liquid Glass Bottom Tab Bar (< 768px) */}
-      <div className="pointer-events-none fixed inset-x-3 bottom-[max(12px,env(safe-area-inset-bottom))] z-40 h-[56px] md:hidden">
+      <div className="lg-mobile-tabbar pointer-events-none fixed z-40 h-[56px] md:hidden">
         <LiquidGlassSurface
           as="nav"
           aria-label="底部导航"
           variant="spotlight"
           radius="pill"
-          className="pointer-events-auto h-full w-full"
+          className="lg-mobile-tabbar-surface pointer-events-auto h-full w-full"
           contentClassName="p-1"
         >
           <div className="relative grid h-full w-full grid-cols-4 items-center">
