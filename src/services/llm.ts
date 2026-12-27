@@ -968,10 +968,389 @@ function buildChatCompletionsUrl(baseUrl: string): string {
   return `${trimmed}/chat/completions`;
 }
 
-function isLocalhostUrl(url: string): boolean {
+export function isLocalhostUrl(url: string): boolean {
   return /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?(?:\/|$)/i.test(
     url.trim()
   );
+}
+
+/**
+ * Normalizes an OpenAI-compatible base URL into its `/models` discovery endpoint.
+ * - Trims whitespace and trailing slashes
+ * - Preserves URLs already ending with `/models`
+ * - Strips trailing `/chat/completions` before appending `/models`
+ */
+export function normalizeModelsUrl(baseUrl: string): string {
+  const trimmed = baseUrl.trim().replace(/\/+$/, '');
+  if (!trimmed) {
+    return '';
+  }
+  if (/\/models$/i.test(trimmed)) {
+    return trimmed;
+  }
+  const withoutChatCompletions = trimmed
+    .replace(/\/chat\/completions$/i, '')
+    .replace(/\/+$/, '');
+  if (!withoutChatCompletions) {
+    return '';
+  }
+  return `${withoutChatCompletions}/models`;
+}
+
+function extractModelId(item: unknown): string | null {
+  if (typeof item === 'string') {
+    const trimmed = item.trim();
+    return trimmed || null;
+  }
+  if (isPlainObject(item)) {
+    const candidate =
+      typeof item.id === 'string'
+        ? item.id
+        : typeof item.name === 'string'
+          ? item.name
+          : typeof item.model === 'string'
+            ? item.model
+            : '';
+    const trimmed = candidate.trim();
+    return trimmed || null;
+  }
+  return null;
+}
+
+/**
+ * Parses an OpenAI / proxy / Ollama `/models` response body into a deduplicated,
+ * stably sorted ascending list of non-empty model IDs.
+ * Supports:
+ * - `{ data: [{ id }] }` (OpenAI standard)
+ * - `{ models: [{ id | name | model }] }` (Ollama & compatible proxies)
+ * - Top-level arrays of strings or model objects
+ */
+export function parseModelsResponse(rawText: string): string[] {
+  const trimmed = rawText.trim();
+  if (!trimmed) {
+    return [];
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return [];
+  }
+
+  let rawList: unknown[] = [];
+  if (Array.isArray(parsed)) {
+    rawList = parsed;
+  } else if (isPlainObject(parsed)) {
+    if (Array.isArray(parsed.data)) {
+      rawList = parsed.data;
+    } else if (Array.isArray(parsed.models)) {
+      rawList = parsed.models;
+    }
+  }
+
+  const seen = new Set<string>();
+  const models: string[] = [];
+  for (const item of rawList) {
+    const id = extractModelId(item);
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      models.push(id);
+    }
+  }
+
+  models.sort(
+    (a, b) => a.localeCompare(b, 'en') || (a < b ? -1 : a > b ? 1 : 0)
+  );
+  return models;
+}
+
+export type FetchLlmModelsFailureReason =
+  | 'invalid_url'
+  | 'missing_api_key'
+  | 'timeout'
+  | 'http_error'
+  | 'cors'
+  | 'network'
+  | 'invalid_json'
+  | 'empty'
+  | 'aborted';
+
+export type FetchLlmModelsResult =
+  | {
+      ok: true;
+      models: string[];
+      url: string;
+      latencyMs: number;
+      viaNativeProxy: boolean;
+    }
+  | {
+      ok: false;
+      models: string[];
+      url: string;
+      reason: FetchLlmModelsFailureReason;
+      message: string;
+      latencyMs?: number;
+      viaNativeProxy: boolean;
+    };
+
+/**
+ * Fetches available models from the configured OpenAI-compatible `/models` endpoint.
+ * Uses Tauri native Rust HTTP command (`llm_fetch_models`) on desktop/Android to avoid CORS,
+ * and falls back to browser `fetch` with AbortController timeout on Web.
+ */
+export async function fetchLlmModels(
+  config: Pick<LlmConfig, 'baseUrl' | 'apiKey' | 'timeoutMs'>,
+  externalSignal?: AbortSignal
+): Promise<FetchLlmModelsResult> {
+  const viaNativeProxy = isTauriRuntime();
+  const baseUrl = config.baseUrl.trim();
+
+  if (!/^https?:\/\//i.test(baseUrl)) {
+    return {
+      ok: false,
+      models: [],
+      url: '',
+      reason: 'invalid_url',
+      message: '接口地址无效：请输入以 http:// 或 https:// 开头的地址',
+      viaNativeProxy,
+    };
+  }
+
+  const url = normalizeModelsUrl(baseUrl);
+  if (!url) {
+    return {
+      ok: false,
+      models: [],
+      url: '',
+      reason: 'invalid_url',
+      message: '无法解析模型列表接口地址，请检查 Base URL',
+      viaNativeProxy,
+    };
+  }
+
+  const apiKey = config.apiKey.trim();
+  if (!apiKey && !isLocalhostUrl(baseUrl)) {
+    return {
+      ok: false,
+      models: [],
+      url,
+      reason: 'missing_api_key',
+      message: '请先填写 API Key 后再获取模型列表，或直接手动输入模型名',
+      viaNativeProxy,
+    };
+  }
+
+  const timeoutMs = Math.max(
+    1_000,
+    Math.min(30_000, Math.round(config.timeoutMs || 15_000))
+  );
+
+  const startedAt = Date.now();
+  let rawText = '';
+
+  if (viaNativeProxy) {
+    if (externalSignal?.aborted) {
+      return {
+        ok: false,
+        models: [],
+        url,
+        reason: 'aborted',
+        message: '获取模型列表已取消',
+        viaNativeProxy: true,
+      };
+    }
+
+    try {
+      rawText = await invoke<string>('llm_fetch_models', {
+        url,
+        apiKey,
+        timeoutMs,
+      });
+    } catch (err) {
+      const latencyMs = Date.now() - startedAt;
+      const msg = err instanceof Error ? err.message : String(err);
+      const lower = msg.toLowerCase();
+      if (lower.includes('timeout') || msg.includes('超时')) {
+        return {
+          ok: false,
+          models: [],
+          url,
+          reason: 'timeout',
+          message: msg,
+          latencyMs,
+          viaNativeProxy: true,
+        };
+      }
+      if (msg.includes('HTTP ')) {
+        return {
+          ok: false,
+          models: [],
+          url,
+          reason: 'http_error',
+          message: msg,
+          latencyMs,
+          viaNativeProxy: true,
+        };
+      }
+      return {
+        ok: false,
+        models: [],
+        url,
+        reason: 'network',
+        message: msg,
+        latencyMs,
+        viaNativeProxy: true,
+      };
+    }
+  } else {
+    const controller = new AbortController();
+    let timedOut = false;
+
+    const onExternalAbort = () => controller.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        return {
+          ok: false,
+          models: [],
+          url,
+          reason: 'aborted',
+          message: '获取模型列表已取消',
+          viaNativeProxy: false,
+        };
+      }
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+
+    try {
+      const headers: Record<string, string> = {
+        Accept: 'application/json',
+      };
+      if (apiKey) {
+        headers.Authorization = `Bearer ${apiKey}`;
+      }
+
+      const response = await fetch(url, {
+        method: 'GET',
+        headers,
+        signal: controller.signal,
+      });
+
+      const responseText = await response.text();
+      if (!response.ok) {
+        const snippet = responseText.slice(0, 300).trim();
+        return {
+          ok: false,
+          models: [],
+          url,
+          reason: 'http_error',
+          message: snippet
+            ? `获取模型列表失败：HTTP ${response.status} ${response.statusText}：${snippet}`
+            : `获取模型列表失败：HTTP ${response.status} ${response.statusText}`,
+          latencyMs: Date.now() - startedAt,
+          viaNativeProxy: false,
+        };
+      }
+
+      rawText = responseText;
+    } catch (err) {
+      const latencyMs = Date.now() - startedAt;
+      if (timedOut) {
+        return {
+          ok: false,
+          models: [],
+          url,
+          reason: 'timeout',
+          message: `获取模型列表超时（超过 ${Math.round(timeoutMs / 1000)} 秒），可继续手动输入模型名`,
+          latencyMs,
+          viaNativeProxy: false,
+        };
+      }
+      if (externalSignal?.aborted) {
+        return {
+          ok: false,
+          models: [],
+          url,
+          reason: 'aborted',
+          message: '获取模型列表已取消',
+          latencyMs,
+          viaNativeProxy: false,
+        };
+      }
+      const detail = err instanceof Error ? err.message : String(err);
+      const isCorsLike =
+        err instanceof TypeError ||
+        /failed to fetch|load failed|networkerror|cors/i.test(detail);
+      if (isCorsLike) {
+        return {
+          ok: false,
+          models: [],
+          url,
+          reason: 'cors',
+          message:
+            '当前接口在浏览器端可能被跨域（CORS）策略拦截或无法直连，无法自动获取模型列表；您仍可继续手动输入模型名，或在桌面/Android 客户端免 CORS 自动获取。',
+          latencyMs,
+          viaNativeProxy: false,
+        };
+      }
+      return {
+        ok: false,
+        models: [],
+        url,
+        reason: 'network',
+        message: `获取模型列表失败：${detail}`,
+        latencyMs,
+        viaNativeProxy: false,
+      };
+    } finally {
+      clearTimeout(timer);
+      if (externalSignal) {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+      }
+    }
+  }
+
+  const latencyMs = Date.now() - startedAt;
+
+  try {
+    JSON.parse(rawText.trim());
+  } catch {
+    return {
+      ok: false,
+      models: [],
+      url,
+      reason: 'invalid_json',
+      message: '接口返回的内容不是合法 JSON，无法解析模型列表；请继续手动输入模型名',
+      latencyMs,
+      viaNativeProxy,
+    };
+  }
+
+  const models = parseModelsResponse(rawText);
+  if (models.length === 0) {
+    return {
+      ok: false,
+      models: [],
+      url,
+      reason: 'empty',
+      message: '接口未返回可用模型列表（可能不支持 /models 端点），请继续手动输入模型名',
+      latencyMs,
+      viaNativeProxy,
+    };
+  }
+
+  return {
+    ok: true,
+    models,
+    url,
+    latencyMs,
+    viaNativeProxy,
+  };
 }
 
 interface RawTransportSuccess {

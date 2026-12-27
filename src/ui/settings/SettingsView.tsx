@@ -1,9 +1,12 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bot,
   CalendarCog,
+  Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Database,
   Download,
@@ -13,6 +16,7 @@ import {
   HardDrive,
   History,
   Image as ImageIcon,
+  Info,
   KeyRound,
   Link2,
   Monitor,
@@ -21,8 +25,10 @@ import {
   Palette,
   Plus,
   Radio,
+  RefreshCw,
   RotateCcw,
   Save,
+  Search,
   Shield,
   ShieldCheck,
   SlidersHorizontal,
@@ -31,6 +37,7 @@ import {
   Trash2,
   Upload,
   Wifi,
+  X,
   XCircle,
 } from 'lucide-react';
 import {
@@ -55,7 +62,13 @@ import {
   saveDesktopBackupSnapshot,
   type DesktopRuntimeInfo,
 } from '@/services/desktop';
-import { getOutboundFieldsPreview, testLlmConnection } from '@/services/llm';
+import {
+  fetchLlmModels,
+  getOutboundFieldsPreview,
+  isLocalhostUrl,
+  normalizeModelsUrl,
+  testLlmConnection,
+} from '@/services/llm';
 import { isTauriRuntime } from '@/services/storage';
 import { useAppStore } from '@/store/useAppStore';
 import {
@@ -163,6 +176,36 @@ const PROVIDER_PRESETS = [
     model: 'qwen2.5:7b',
   },
 ] as const;
+
+const COMMON_CHAT_MODEL_PATTERNS = [
+  /deepseek-chat/i,
+  /gpt-4o-mini/i,
+  /gpt-4o/i,
+  /qwen-plus/i,
+  /qwen-turbo/i,
+  /qwen2\.5/i,
+  /glm-4-flash/i,
+  /glm-4/i,
+  /claude-3/i,
+  /gemini/i,
+  /llama/i,
+  /mistral/i,
+];
+
+const NON_CHAT_MODEL_PATTERN =
+  /(?:embed|embedding|rerank|whisper|tts|dall-e|moderation|audio|transcribe|bge-|text-embedding)/i;
+
+function pickPreferredChatModel(models: string[]): string {
+  if (models.length === 0) return '';
+  for (const pattern of COMMON_CHAT_MODEL_PATTERNS) {
+    const matched = models.find(
+      (id) => pattern.test(id) && !NON_CHAT_MODEL_PATTERN.test(id),
+    );
+    if (matched) return matched;
+  }
+  const firstChatLike = models.find((id) => !NON_CHAT_MODEL_PATTERN.test(id));
+  return firstChatLike ?? models[0];
+}
 
 const DAY_LABELS: Record<DayOfWeek, string> = {
   1: '每周一',
@@ -275,6 +318,18 @@ export function SettingsView({ requestedSection }: SettingsViewProps = {}) {
     message: string;
   } | null>(null);
 
+  // LLM auto-fetch models state
+  const modelInputId = useId();
+  const [availableModels, setAvailableModels] = useState<string[]>([]);
+  const [fetchingModels, setFetchingModels] = useState(false);
+  const [modelsError, setModelsError] = useState<string | null>(null);
+  const [modelSearchQuery, setModelSearchQuery] = useState('');
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const modelFetchReqIdRef = useRef(0);
+  const modelFetchAbortRef = useRef<AbortController | null>(null);
+  const lastFetchedComboRef = useRef<string | null>(null);
+  const lastModelsEndpointRef = useRef<string>('');
+
   // Confirmation dialogs
   const [demoConfirmOpen, setDemoConfirmOpen] = useState(false);
   const [clearAllOpen, setClearAllOpen] = useState(false);
@@ -342,6 +397,143 @@ export function SettingsView({ requestedSection }: SettingsViewProps = {}) {
     () => getOutboundFieldsPreview(llmDraft),
     [llmDraft],
   );
+
+  const filteredAvailableModels = useMemo(() => {
+    const query = modelSearchQuery.trim().toLowerCase();
+    if (!query) return availableModels;
+    return availableModels.filter((id) => id.toLowerCase().includes(query));
+  }, [availableModels, modelSearchQuery]);
+
+  const runFetchModels = useCallback(
+    async (
+      target: Pick<LlmConfig, 'baseUrl' | 'apiKey' | 'timeoutMs'>,
+      options: { manual: boolean },
+    ) => {
+      const trimmedBaseUrl = target.baseUrl.trim();
+      const trimmedApiKey = target.apiKey.trim();
+      const normalizedUrl = normalizeModelsUrl(trimmedBaseUrl);
+      const comboKey = `${normalizedUrl}\n${trimmedApiKey}`;
+
+      if (!options.manual && lastFetchedComboRef.current === comboKey) {
+        return;
+      }
+
+      modelFetchAbortRef.current?.abort();
+      const controller = new AbortController();
+      modelFetchAbortRef.current = controller;
+      const reqId = ++modelFetchReqIdRef.current;
+
+      if (normalizedUrl !== lastModelsEndpointRef.current) {
+        lastModelsEndpointRef.current = normalizedUrl;
+        setAvailableModels([]);
+        setModelSearchQuery('');
+      }
+
+      setFetchingModels(true);
+      setModelsError(null);
+
+      try {
+        const res = await fetchLlmModels(
+          {
+            baseUrl: trimmedBaseUrl,
+            apiKey: trimmedApiKey,
+            timeoutMs: target.timeoutMs,
+          },
+          controller.signal,
+        );
+
+        if (reqId !== modelFetchReqIdRef.current) {
+          return;
+        }
+
+        lastFetchedComboRef.current = comboKey;
+
+        if (res.ok) {
+          setAvailableModels(res.models);
+          setModelsError(null);
+          setModelPickerOpen(true);
+          setLlmDraft((prev) => {
+            if (prev.model.trim() !== '') {
+              return prev;
+            }
+            const preferred = pickPreferredChatModel(res.models);
+            return preferred ? { ...prev, model: preferred } : prev;
+          });
+          if (options.manual) {
+            toast.success(`已获取 ${res.models.length} 个可用模型`);
+          }
+        } else if (res.reason !== 'aborted') {
+          setAvailableModels([]);
+          setModelsError(res.message);
+        }
+      } finally {
+        if (reqId === modelFetchReqIdRef.current) {
+          setFetchingModels(false);
+        }
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (activeSection !== 'ai' || llmDraft.replayMode) {
+      return;
+    }
+
+    const trimmedUrl = llmDraft.baseUrl.trim();
+    const trimmedKey = llmDraft.apiKey.trim();
+    const isValidHttpUrl = /^https?:\/\/[^/\s]+/i.test(trimmedUrl);
+    const canAutoFetch =
+      isValidHttpUrl &&
+      (trimmedKey.length >= 8 || isLocalhostUrl(trimmedUrl));
+
+    const normalizedUrl = normalizeModelsUrl(trimmedUrl);
+    if (!canAutoFetch) {
+      if (normalizedUrl !== lastModelsEndpointRef.current) {
+        lastModelsEndpointRef.current = normalizedUrl;
+        lastFetchedComboRef.current = null;
+        setAvailableModels([]);
+        setModelsError(null);
+        setModelSearchQuery('');
+        setModelPickerOpen(false);
+      }
+      return;
+    }
+
+    const comboKey = `${normalizedUrl}\n${trimmedKey}`;
+    if (lastFetchedComboRef.current === comboKey) {
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      void runFetchModels(
+        {
+          baseUrl: trimmedUrl,
+          apiKey: trimmedKey,
+          timeoutMs: llmDraft.timeoutMs,
+        },
+        { manual: false },
+      );
+    }, 600);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [
+    activeSection,
+    llmDraft.baseUrl,
+    llmDraft.apiKey,
+    llmDraft.timeoutMs,
+    llmDraft.replayMode,
+    runFetchModels,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      modelFetchReqIdRef.current += 1;
+      modelFetchAbortRef.current?.abort();
+    };
+  }, []);
 
   const effectiveDailyMinutes = Math.floor(
     constraintsDraft.maxDailyMinutes * (1 - constraintsDraft.bufferRatio),
@@ -475,7 +667,32 @@ export function SettingsView({ requestedSection }: SettingsViewProps = {}) {
     await clearApiKey();
     setLlmDraft((prev) => ({ ...prev, apiKey: '' }));
     setConnResult(null);
+    lastFetchedComboRef.current = null;
+    if (!isLocalhostUrl(llmDraft.baseUrl)) {
+      setAvailableModels([]);
+      setModelsError(null);
+      setModelSearchQuery('');
+      setModelPickerOpen(false);
+    }
     toast.success('API Key 已从本地存储彻底清除');
+  };
+
+  const handleManualFetchModels = async () => {
+    if (llmDraft.replayMode) {
+      setModelsError(
+        '当前处于演示回放模式（离线零网络请求），请先关闭演示回放模式后再在线获取模型列表，或直接手动输入模型名。',
+      );
+      return;
+    }
+    lastFetchedComboRef.current = null;
+    await runFetchModels(
+      {
+        baseUrl: llmDraft.baseUrl,
+        apiKey: llmDraft.apiKey,
+        timeoutMs: llmDraft.timeoutMs,
+      },
+      { manual: true },
+    );
   };
 
   const handleTestConnection = async () => {
@@ -1272,21 +1489,22 @@ export function SettingsView({ requestedSection }: SettingsViewProps = {}) {
                     key={preset.providerName}
                     size="xs"
                     variant="secondary"
-                    onClick={() =>
+                    onClick={() => {
+                      setConnResult(null);
                       setLlmDraft((prev) => ({
                         ...prev,
                         providerName: preset.providerName,
                         baseUrl: preset.baseUrl,
                         model: preset.model,
-                      }))
-                    }
+                      }));
+                    }}
                   >
                     {preset.providerName.split(' ')[0]}
                   </GlassButton>
                 ))}
               </div>
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <GlassInput
                   label="服务商名称"
                   value={llmDraft.providerName}
@@ -1296,16 +1514,11 @@ export function SettingsView({ requestedSection }: SettingsViewProps = {}) {
                       providerName: e.target.value,
                     }))
                   }
-                />
-                <GlassInput
-                  label="模型名称"
-                  value={llmDraft.model}
-                  onChange={(e) =>
-                    setLlmDraft((prev) => ({ ...prev, model: e.target.value }))
-                  }
+                  containerClassName="sm:col-span-1"
                 />
                 <GlassInput
                   label="接口地址 (Base URL)"
+                  placeholder="https://api.deepseek.com/v1"
                   value={llmDraft.baseUrl}
                   onChange={(e) =>
                     setLlmDraft((prev) => ({
@@ -1338,8 +1551,156 @@ export function SettingsView({ requestedSection }: SettingsViewProps = {}) {
                       )}
                     </button>
                   }
-                  containerClassName="sm:col-span-2"
+                  containerClassName="sm:col-span-3"
                 />
+
+                {/* Model Name + Auto-Fetch / Searchable Picker */}
+                <div className="flex flex-col gap-1.5 sm:col-span-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label
+                        htmlFor={modelInputId}
+                        className="text-xs font-medium lg-text-secondary"
+                      >
+                        模型名称
+                      </label>
+                      {fetchingModels && (
+                        <GlassBadge variant="info">
+                          正在获取模型...
+                        </GlassBadge>
+                      )}
+                      {!fetchingModels && availableModels.length > 0 && (
+                        <GlassBadge variant="success" dot>
+                          已获取 {availableModels.length} 个模型
+                        </GlassBadge>
+                      )}
+                    </div>
+                    {availableModels.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setModelPickerOpen((v) => !v)}
+                        className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-blue-600 transition-colors hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300"
+                      >
+                        <span>
+                          {modelPickerOpen ? '收起模型列表' : '展开模型列表'}
+                        </span>
+                        {modelPickerOpen ? (
+                          <ChevronUp className="h-3.5 w-3.5" />
+                        ) : (
+                          <ChevronDown className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <input
+                      id={modelInputId}
+                      type="text"
+                      placeholder="例如：deepseek-chat / qwen-plus / gpt-4o-mini"
+                      value={llmDraft.model}
+                      onChange={(e) =>
+                        setLlmDraft((prev) => ({
+                          ...prev,
+                          model: e.target.value,
+                        }))
+                      }
+                      className="lg-input h-9 min-w-0 flex-1 px-3"
+                    />
+                    <GlassButton
+                      size="sm"
+                      variant="secondary"
+                      loading={fetchingModels}
+                      icon={<RefreshCw className="h-3.5 w-3.5" />}
+                      onClick={() => void handleManualFetchModels()}
+                      className="h-9 shrink-0 whitespace-nowrap"
+                    >
+                      {availableModels.length > 0 ? '刷新' : '获取模型'}
+                    </GlassButton>
+                  </div>
+
+                  {availableModels.length > 0 && modelPickerOpen && (
+                    <div className="lg-tile mt-0.5 space-y-2 rounded-2xl p-2.5 sm:p-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="relative min-w-0 flex-1">
+                          <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 lg-text-muted" />
+                          <input
+                            type="text"
+                            value={modelSearchQuery}
+                            onChange={(e) => setModelSearchQuery(e.target.value)}
+                            placeholder="筛选模型 ID（如 deepseek / qwen / gpt-4o）..."
+                            aria-label="搜索可用模型"
+                            className="lg-input h-8 w-full pr-7 pl-8 text-xs"
+                          />
+                          {modelSearchQuery && (
+                            <button
+                              type="button"
+                              onClick={() => setModelSearchQuery('')}
+                              aria-label="清空搜索"
+                              className="absolute top-1/2 right-2 -translate-y-1/2 cursor-pointer p-0.5 lg-text-muted hover:lg-text-primary"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          )}
+                        </div>
+                        <span className="shrink-0 text-[11px] tabular-nums lg-text-muted">
+                          {filteredAvailableModels.length} / {availableModels.length}
+                        </span>
+                      </div>
+
+                      {filteredAvailableModels.length === 0 ? (
+                        <div className="py-3 text-center text-xs lg-text-muted">
+                          未找到匹配 “{modelSearchQuery}” 的模型，您仍可在上方直接手动输入
+                        </div>
+                      ) : (
+                        <div className="lg-scroll max-h-48 space-y-1 overflow-y-auto pr-0.5">
+                          {filteredAvailableModels.map((modelId) => {
+                            const selected = llmDraft.model.trim() === modelId;
+                            return (
+                              <button
+                                key={modelId}
+                                type="button"
+                                onClick={() =>
+                                  setLlmDraft((prev) => ({
+                                    ...prev,
+                                    model: modelId,
+                                  }))
+                                }
+                                className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-xs transition-colors ${
+                                  selected
+                                    ? 'bg-[#007AFF]/14 font-semibold text-[#007AFF] dark:bg-[#0A84FF]/22 dark:text-[#64D2FF]'
+                                    : 'lg-text-primary hover:bg-black/[0.045] dark:hover:bg-white/[0.06]'
+                                }`}
+                              >
+                                <span className="min-w-0 truncate font-mono text-[11.5px]">
+                                  {modelId}
+                                </span>
+                                {selected && (
+                                  <Check className="h-3.5 w-3.5 shrink-0" />
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {modelsError && !fetchingModels && (
+                    <div className="mt-0.5 flex items-start gap-2 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11.5px] leading-relaxed text-amber-800 dark:text-amber-200">
+                      <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                      <span className="min-w-0 break-words">{modelsError}</span>
+                    </div>
+                  )}
+
+                  {availableModels.length === 0 &&
+                    !modelsError &&
+                    !fetchingModels && (
+                      <span className="text-[11px] lg-text-muted">
+                        填写有效的 Base URL 与 API Key（或本地 localhost/127.0.0.1 地址）后将自动获取可用模型，也可直接手动输入任意模型 ID。
+                      </span>
+                    )}
+                </div>
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2.5">
