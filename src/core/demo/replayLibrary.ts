@@ -11,17 +11,23 @@ import {
   formatLocalDateTime,
   getDayOfWeek,
   getWeekMonday,
+  minutesToTimeStr,
   parseLocalDateTime,
+  timeStrToMinutes,
 } from '../dateUtils';
 import type {
   AdjustmentAction,
   AdjustmentPlan,
+  AiConversationTurn,
+  Constraints,
+  ConstraintsPatch,
   Course,
   CourseSlot,
   DayOfWeek,
   LlmCallResult,
   LlmFeature,
   ParsedTaskDraft,
+  PeriodItem,
   Settings,
   Task,
   TaskPriority,
@@ -44,11 +50,42 @@ export const DEMO_AI_PROMPTS = {
   ],
 } as const;
 
+export interface CopilotStarterCapsule {
+  label: string;
+  prompt: string;
+}
+
+export const COPILOT_STARTER_CAPSULES: readonly CopilotStarterCapsule[] = [
+  {
+    label: '校对作息与开学日期',
+    prompt:
+      '帮我把第一周调到9月初，第一节 8:20 开始，晚上最后一节到 21:30 左右',
+  },
+  {
+    label: '粘贴群通知批量调课',
+    prompt:
+      '【班群通知】本周四下午计组停课，周五 14:00-16:00 软件工程期中考试；新增任务：软工需求文档初稿，下周四 23:59 前交，预计 3 小时；把每日学习上限调到 5 小时',
+  },
+  {
+    label: '细化课程复习大纲',
+    prompt:
+      '帮我把数据结构复习计划的备注细化：第1块复习线性表与栈队列，第2块攻克二叉树遍历与BST，第3块刷图论最短路径与拓扑排序',
+  },
+  {
+    label: '加任务并调本周上限',
+    prompt:
+      '新增任务：计组实验二报告，下周五 23:59 前写完，预计 4 小时；另外周三晚上不行，每日学习上限调到 5 小时',
+  },
+] as const;
+
 export interface ReplayContext {
   courses?: Course[];
   tasks?: Task[];
   courseSlots?: CourseSlot[];
   settings?: Settings;
+  constraints?: Constraints;
+  conversationHistory?: AiConversationTurn[];
+  imageDataUrl?: string;
   now?: Date;
 }
 
@@ -517,6 +554,67 @@ function handleSplitTask(
   };
 }
 
+function buildCustomPeriods(options: {
+  morningStart: string;
+  afternoonStart: string;
+  eveningStart: string;
+  classMinutes: number;
+  smallBreak: number;
+  bigBreak: number;
+}): PeriodItem[] {
+  const {
+    morningStart,
+    afternoonStart,
+    eveningStart,
+    classMinutes,
+    smallBreak,
+    bigBreak,
+  } = options;
+  const periods: PeriodItem[] = [];
+
+  const pushBlock = (
+    startPeriod: number,
+    count: number,
+    blockStartStr: string,
+    breakAfterSecond: number
+  ) => {
+    let cursor = timeStrToMinutes(blockStartStr);
+    for (let i = 0; i < count; i++) {
+      const start = cursor;
+      const end = start + classMinutes;
+      periods.push({
+        period: startPeriod + i,
+        startTime: minutesToTimeStr(start),
+        endTime: minutesToTimeStr(end),
+      });
+      const gap = i === 1 ? breakAfterSecond : smallBreak;
+      cursor = end + gap;
+    }
+  };
+
+  pushBlock(1, 4, morningStart, bigBreak);
+  pushBlock(5, 4, afternoonStart, bigBreak);
+  pushBlock(9, 3, eveningStart, smallBreak);
+  return periods;
+}
+
+function extractIsoDateFromText(text: string, fallbackYear: number): string | null {
+  const fullMatch = /(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})日?/.exec(text);
+  if (fullMatch) {
+    const y = Number(fullMatch[1]);
+    const m = String(Number(fullMatch[2])).padStart(2, '0');
+    const d = String(Number(fullMatch[3])).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+  const mdMatch = /(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]?/.exec(text);
+  if (mdMatch) {
+    const m = String(Number(mdMatch[1])).padStart(2, '0');
+    const d = String(Number(mdMatch[2])).padStart(2, '0');
+    return `${fallbackYear}-${m}-${d}`;
+  }
+  return null;
+}
+
 function handleParseAdjustment(
   userInput: string,
   context?: ReplayContext
@@ -524,7 +622,13 @@ function handleParseAdjustment(
   const rejectMsg =
     '无法理解该调整指令，请换一种具体表述（如“周三晚上不行”或“把报告提前两天”）';
 
-  if (isGibberishOrEmpty(userInput)) {
+  const trimmed = userInput.trim();
+  const hasImage = Boolean(context?.imageDataUrl?.trim());
+  const now = context?.now ?? new Date();
+  const currentWeek = context?.settings?.currentWeek ?? 10;
+  const history = context?.conversationHistory ?? [];
+
+  if (!hasImage && isGibberishOrEmpty(userInput)) {
     return {
       ok: false,
       reason: 'replay_miss',
@@ -534,15 +638,264 @@ function handleParseAdjustment(
     };
   }
 
-  const trimmed = userInput.trim();
-  const now = context?.now ?? new Date();
-  const currentWeek = context?.settings?.currentWeek ?? 10;
+  // Combine history user utterances when answering a multi-turn clarification
+  const priorAssistantAskedSchedule = history.some(
+    (t) =>
+      t.role === 'assistant' &&
+      /第一周|开学|节次|每节课|午休|作息/.test(t.text)
+  );
+  const combinedHistoryText = [
+    ...history.filter((t) => t.role === 'user').map((t) => t.text),
+    trimmed,
+  ].join('\n');
+
+  // --------------------------------------------------------------------------
+  // Replay Scenario ②: Multi-turn clarification for semester start + periods
+  // --------------------------------------------------------------------------
+  const asksScheduleCalibration =
+    /作息|节次|第一节|最后一节|第一周|开学日期|调作息|上下课时间/.test(
+      trimmed
+    ) || priorAssistantAskedSchedule;
+
+  if (asksScheduleCalibration) {
+    const explicitDate = extractIsoDateFromText(
+      combinedHistoryText,
+      now.getFullYear()
+    );
+    const durationMatch = /每节(?:课)?\s*(\d{2})\s*分钟|(\d{2})\s*分钟\s*[/每]?\s*节/.exec(
+      combinedHistoryText
+    );
+    const classMinutes = durationMatch
+      ? Number(durationMatch[1] ?? durationMatch[2])
+      : null;
+
+    // Turn 1: Missing exact term start date or period duration -> return need_clarification!
+    if (!priorAssistantAskedSchedule && (!explicitDate || !classMinutes)) {
+      const questions: string[] = [];
+      if (!explicitDate) {
+        questions.push(
+          '本学期第一周周一具体是哪一天？（例如 2026-09-07 或 9月7日）'
+        );
+      }
+      if (!classMinutes) {
+        questions.push(
+          '每节课是多少分钟、小课间与大课间分别几分钟？（例如 45 分钟/节，小课间 10 分钟、大课间 20 分钟）'
+        );
+      }
+      if (!/午休|下午\s*\d|晚课|晚上\s*\d/.test(combinedHistoryText)) {
+        questions.push('下午和晚上的第一节分别几点开始？（例如下午 14:00、晚上 19:00）');
+      }
+
+      const draftActions: AdjustmentAction[] = [];
+      if (explicitDate) {
+        draftActions.push({
+          type: 'update_term_start',
+          termStartDate: explicitDate,
+          alignToMonday: true,
+          summary: `将第一周开学日期设为 ${explicitDate}`,
+        });
+      }
+
+      return {
+        ok: true,
+        fromReplay: true,
+        latencyMs: 95,
+        data: {
+          status: 'need_clarification',
+          understood: true,
+          rawInput: trimmed,
+          explanation:
+            '已理解你需要校对第一周开学日期与节次作息表，但为避免排课出现误差，请先补充以下关键细节：',
+          actions: draftActions,
+          questions: questions.slice(0, 3),
+        },
+      };
+    }
+
+    // Turn 2 (or fully specified single turn): build exact term start + period table
+    const resolvedDate = explicitDate ?? `${now.getFullYear()}-09-07`;
+    const resolvedDuration =
+      classMinutes && classMinutes >= 30 && classMinutes <= 90
+        ? classMinutes
+        : 45;
+    const morningMatch = /(?:第一节|上午|早上)\s*(\d{1,2}:\d{2})/.exec(
+      combinedHistoryText
+    );
+    const afternoonMatch = /下午\s*(?:第一节)?\s*(\d{1,2}:\d{2})/.exec(
+      combinedHistoryText
+    );
+    const eveningMatch = /(?:晚上|晚课)\s*(?:第一节)?\s*(\d{1,2}:\d{2})/.exec(
+      combinedHistoryText
+    );
+    const smallBreakMatch = /小?课间\s*(\d{1,2})\s*分钟/.exec(
+      combinedHistoryText
+    );
+    const bigBreakMatch = /大课间\s*(\d{1,2})\s*分钟/.exec(combinedHistoryText);
+
+    const morningStart = morningMatch ? morningMatch[1] : '08:20';
+    const afternoonStart = afternoonMatch ? afternoonMatch[1] : '14:00';
+    const eveningStart = eveningMatch ? eveningMatch[1] : '19:00';
+    const smallBreak = smallBreakMatch ? Number(smallBreakMatch[1]) : 10;
+    const bigBreak = bigBreakMatch ? Number(bigBreakMatch[1]) : 20;
+
+    const periods = buildCustomPeriods({
+      morningStart,
+      afternoonStart,
+      eveningStart,
+      classMinutes: resolvedDuration,
+      smallBreak,
+      bigBreak,
+    });
+    const lastPeriod = periods[periods.length - 1];
+
+    const scheduleActions: AdjustmentAction[] = [
+      {
+        type: 'update_term_start',
+        termStartDate: resolvedDate,
+        alignToMonday: true,
+        summary: `更新开学第一周起始日期为 ${resolvedDate}（自动对齐周一）`,
+      },
+      {
+        type: 'update_periods',
+        periods,
+        summary: `重算 ${periods.length} 节作息表（${periods[0].startTime}–${lastPeriod.endTime}，每节 ${resolvedDuration} 分钟）`,
+      },
+    ];
+
+    return {
+      ok: true,
+      fromReplay: true,
+      latencyMs: 105,
+      data: {
+        status: 'ready',
+        understood: true,
+        rawInput: trimmed,
+        explanation: `已结合你的补充信息生成完整的学期第一周日期与 ${periods.length} 节作息时间表，确认后将一次性原子生效。`,
+        actions: scheduleActions,
+      },
+    };
+  }
+
+  // --------------------------------------------------------------------------
+  // Replay Scenario ③: Study syllabus notes annotation
+  // --------------------------------------------------------------------------
+  if (/复习大纲|复习备注|细化|学习备注|备注细化|知识点/.test(trimmed)) {
+    const courseMatch = matchCourseFromText(trimmed, context?.courses);
+    const targetCourseName = courseMatch.courseName ?? '数据结构';
+    const targetCourseId = courseMatch.courseId ?? 'course-ds';
+
+    // Try extracting "第N块..." segments from input, else use structured defaults
+    const extractedItems: Array<{
+      blockIndex: number;
+      titleHint?: string;
+      notes: string;
+    }> = [];
+    const segRegex = /第\s*(\d+|[一二三四五])\s*块[：:、\s]*([^，,；;。\n]+)/g;
+    let segMatch: RegExpExecArray | null;
+    while ((segMatch = segRegex.exec(trimmed)) !== null) {
+      const idx = parseCnOrArabicInt(segMatch[1]) ?? extractedItems.length + 1;
+      const content = segMatch[2].trim();
+      if (content) {
+        extractedItems.push({
+          blockIndex: idx,
+          titleHint: `第${idx}块`,
+          notes: content,
+        });
+      }
+    }
+
+    const items =
+      extractedItems.length > 0
+        ? extractedItems
+        : [
+            {
+              blockIndex: 1,
+              titleHint: '线性表与栈队列',
+              notes: '重点梳理链表指针操作、栈与队列典型应用及时间复杂度分析',
+            },
+            {
+              blockIndex: 2,
+              titleHint: '二叉树与BST',
+              notes: '复习前中后序遍历、二叉搜索树插入删除与平衡树旋转',
+            },
+            {
+              blockIndex: 3,
+              titleHint: '图论专题',
+              notes: '精练 Dijkstra 最短路径、Prim/Kruskal 最小生成树与拓扑排序',
+            },
+          ];
+
+    return {
+      ok: true,
+      fromReplay: true,
+      latencyMs: 90,
+      data: {
+        status: 'ready',
+        understood: true,
+        rawInput: trimmed,
+        explanation: `已为《${targetCourseName}》生成 ${items.length} 条复习大纲备注细化建议，请勾选确认应用。`,
+        actions: [
+          {
+            type: 'annotate_study_notes',
+            courseId: targetCourseId,
+            courseName: targetCourseName,
+            items,
+            summary: `细化《${targetCourseName}》${items.length} 个复习块的章节重点备注`,
+          },
+        ],
+      },
+    };
+  }
+
   const actions: AdjustmentAction[] = [];
+
+  // --------------------------------------------------------------------------
+  // Replay Scenario ① & Unified Compound Parsing (notice + task + constraints + schedule)
+  // --------------------------------------------------------------------------
+
+  // A. Image screenshot fallback in replay mode (when user uploads a screenshot with minimal/empty text)
+  if (hasImage && trimmed.length < 6) {
+    const friDate = addDays(getWeekMonday(now), 4);
+    const friStr = formatLocalDate(friDate);
+    actions.push(
+      {
+        type: 'add_fixed_event',
+        title: '软件工程期中考试（截图识别）',
+        eventType: 'exam',
+        startTime: `${friStr}T14:00:00`,
+        endTime: `${friStr}T16:00:00`,
+        courseId:
+          context?.courses?.find((c) => c.name.includes('软件工程'))?.id ??
+          'course-se',
+        summary: `从截图识别新增考试：软件工程期中考试（${friStr} 14:00–16:00）`,
+      },
+      {
+        type: 'create_task',
+        title: '软件工程期中复习提纲整理',
+        courseId:
+          context?.courses?.find((c) => c.name.includes('软件工程'))?.id ??
+          'course-se',
+        courseNameHint: '软件工程',
+        deadline: `${friStr}T12:00:00`,
+        estimatedMinutes: 120,
+        splittable: true,
+        priority: 'high',
+        timePreference: 'any',
+        notes: '由教务/群通知截图自动提取的考前准备任务',
+        subtasks: [
+          { title: '软件工程期中复习 · 需求与用例图复盘', estimatedMinutes: 60 },
+          { title: '软件工程期中复习 · 架构与真题演练', estimatedMinutes: 60 },
+        ],
+        summary: '新增任务「软件工程期中复习提纲整理」（预计 120 分钟，拆为 2 块）',
+      }
+    );
+  }
 
   // 1. "周三晚" / "周三晚上不行" (and other weekday evening unavailability)
   const wedEveningMatch =
     /(?:周三|星期三)\s*晚/.test(trimmed) ||
-    (/(?:周三|星期三)/.test(trimmed) && /不行|没空|有事|不可用|占满/.test(trimmed));
+    (/(?:周三|星期三)/.test(trimmed) &&
+      /不行|没空|有事|不可用|占满/.test(trimmed));
   if (wedEveningMatch) {
     actions.push({
       type: 'add_unavailable',
@@ -566,8 +919,8 @@ function handleParseAdjustment(
         period === '上午'
           ? ['08:00', '12:00']
           : period === '下午'
-          ? ['14:00', '18:00']
-          : ['18:00', '22:00'];
+            ? ['14:00', '18:00']
+            : ['18:00', '22:00'];
       actions.push({
         type: 'add_unavailable',
         label: `周${generalUnavail[1]}${period}不可用`,
@@ -580,7 +933,7 @@ function handleParseAdjustment(
     }
   }
 
-  // 2. "周四下午没课" / "周四下午停课"
+  // 2. "周四下午没课" / "周四下午停课" (and general course cancellation in group notices)
   if (/(?:周四|星期四)\s*下午.*?(?:没课|停课|取消|放假)/.test(trimmed)) {
     const thuDate = addDays(getWeekMonday(now), 3);
     const thuAfternoonSlot = context?.courseSlots?.find(
@@ -610,6 +963,42 @@ function handleParseAdjustment(
     });
   }
 
+  // 2b. Exam / Makeup / Reschedule fixed event in group notices (e.g. "周五 14:00-16:00 软件工程期中考试")
+  const examOrMakeupMatch =
+    /(?:(下)?(?:周|星期)([一二三四五六日天]))?\s*(\d{1,2}:\d{2})\s*[-–~到至]\s*(\d{1,2}:\d{2})\s*([^，,。；;\n]{2,24}(?:考试|补课|调课|测验|答辩))/.exec(
+      trimmed
+    );
+  if (examOrMakeupMatch) {
+    const isNextWeek = Boolean(examOrMakeupMatch[1]);
+    const dow = examOrMakeupMatch[2]
+      ? CN_WEEKDAY_MAP[examOrMakeupMatch[2]]
+      : 5;
+    const startHHmm = examOrMakeupMatch[3].padStart(5, '0');
+    const endHHmm = examOrMakeupMatch[4].padStart(5, '0');
+    const title = examOrMakeupMatch[5].trim();
+    const targetDate = addDays(
+      getWeekMonday(now),
+      (isNextWeek ? 7 : 0) + (dow - 1)
+    );
+    const dateStr = formatLocalDate(targetDate);
+    const courseMatch = matchCourseFromText(title, context?.courses);
+    const eventType = /考试|测验/.test(title)
+      ? 'exam'
+      : /补课/.test(title)
+        ? 'makeup'
+        : 'reschedule';
+
+    actions.push({
+      type: 'add_fixed_event',
+      title,
+      eventType,
+      startTime: `${dateStr}T${startHHmm}:00`,
+      endTime: `${dateStr}T${endHHmm}:00`,
+      courseId: courseMatch.courseId,
+      summary: `新增固定事件「${title}」（${dateStr} ${startHHmm}–${endHHmm}）`,
+    });
+  }
+
   // 3. "提前两天" / "提前2天" / "把实验报告提前两天" / "推迟两天"
   const shiftMatch =
     /(提前|推迟|延后)\s*(\d+|[一二两三四五六七])\s*天/.exec(trimmed);
@@ -618,7 +1007,6 @@ function handleParseAdjustment(
     const rawDays = parseCnOrArabicInt(shiftMatch[2]) ?? 2;
     const deltaDays = isAdvance ? -rawDays : rawDays;
 
-    // Score candidate tasks by title & keyword overlap so "实验报告" matches "计组实验二报告" over "操作系统实验"
     const activeTasks = (context?.tasks ?? []).filter(
       (t) => t.status !== 'completed' && t.status !== 'abandoned' && !t.isContainer
     );
@@ -631,7 +1019,6 @@ function handleParseAdjustment(
           score += kw.length * 4;
         }
       }
-      // Prefer exact bigrams shared between userInput and task title
       for (let i = 0; i < t.title.length - 1; i++) {
         const bigram = t.title.slice(i, i + 2);
         if (trimmed.includes(bigram)) {
@@ -692,6 +1079,105 @@ function handleParseAdjustment(
     });
   }
 
+  // 5. Constraints update (e.g. "每日学习上限调到5小时", "单块最长90分钟", "块间休息20分钟")
+  const constraintsPatch: ConstraintsPatch = {};
+  const constraintsNotes: string[] = [];
+
+  const dailyCapHoursMatch =
+    /(?:每日|每天|单日)(?:学习)?上限[^\d一二三四五六七八九十]{0,6}(\d+(?:\.\d+)?|[一二两三四五六七八九十])\s*个?小时/.exec(
+      trimmed
+    );
+  const dailyCapMinsMatch =
+    /(?:每日|每天|单日)(?:学习)?上限[^\d]{0,6}(\d{2,3})\s*分钟/.exec(trimmed);
+  if (dailyCapHoursMatch) {
+    const rawVal = dailyCapHoursMatch[1];
+    const hours =
+      rawVal in CN_DIGIT_MAP ? CN_DIGIT_MAP[rawVal] : Number(rawVal);
+    if (Number.isFinite(hours) && hours >= 1 && hours <= 16) {
+      const mins = Math.round(hours * 60);
+      constraintsPatch.maxDailyMinutes = mins;
+      constraintsNotes.push(`每日上限 → ${hours} 小时（${mins} 分钟）`);
+    }
+  } else if (dailyCapMinsMatch) {
+    const mins = Number(dailyCapMinsMatch[1]);
+    if (mins >= 60 && mins <= 960) {
+      constraintsPatch.maxDailyMinutes = mins;
+      constraintsNotes.push(`每日上限 → ${mins} 分钟`);
+    }
+  }
+
+  const breakMatch = /休息(?:间隔)?[^\d]{0,4}(\d{1,3})\s*分钟/.exec(trimmed);
+  if (breakMatch) {
+    const mins = Number(breakMatch[1]);
+    if (mins >= 0 && mins <= 120) {
+      constraintsPatch.breakMinutes = mins;
+      constraintsNotes.push(`块间休息 → ${mins} 分钟`);
+    }
+  }
+
+  if (Object.keys(constraintsPatch).length > 0) {
+    actions.push({
+      type: 'update_constraints',
+      patch: constraintsPatch,
+      summary: `更新排程约束：${constraintsNotes.join('，')}`,
+    });
+  }
+
+  // 6. Unified task creation (e.g. "新增任务：..." or direct task description in unified bar)
+  const explicitTaskClause =
+    /(?:新增任务|新建任务|加个任务|添加任务|顺便建一个)[：:\s“"]*([^；;。\n]+)/.exec(
+      trimmed
+    );
+  const isStandaloneTaskRequest =
+    actions.length === 0 &&
+    !shiftMatch &&
+    /作业|实验|报告|论文|文档|复习|习题|草稿/.test(trimmed) &&
+    /小时|分钟|截止|前|交|写完|完成/.test(trimmed);
+
+  if (explicitTaskClause || isStandaloneTaskRequest) {
+    const taskClause = explicitTaskClause ? explicitTaskClause[1] : trimmed;
+    const taskParsed = handleParseTask(taskClause, context);
+    if (taskParsed.ok) {
+      const draft = taskParsed.data;
+      // Clean title if clause contained trailing punctuation/constraints
+      const cleanTitle = draft.title
+        .replace(/[”"']+/g, '')
+        .replace(/预计.*$/, '')
+        .trim();
+      const finalTitle = cleanTitle || draft.title;
+      const shouldSplit = draft.estimatedMinutes >= 120;
+      const subtasks = shouldSplit
+        ? (() => {
+            const splitRes = handleSplitTask(
+              JSON.stringify({
+                title: finalTitle,
+                estimatedMinutes: draft.estimatedMinutes,
+              }),
+              context
+            );
+            return splitRes.ok ? splitRes.data.subtasks : undefined;
+          })()
+        : undefined;
+
+      actions.push({
+        type: 'create_task',
+        title: finalTitle,
+        courseId: draft.courseId ?? null,
+        courseNameHint: draft.courseNameHint ?? null,
+        deadline: draft.deadline ?? null,
+        estimatedMinutes: draft.estimatedMinutes,
+        splittable: draft.splittable,
+        priority: draft.priority,
+        timePreference: draft.timePreference,
+        notes: draft.notes,
+        ...(subtasks ? { subtasks } : {}),
+        summary: subtasks
+          ? `新建任务「${finalTitle}」（预计 ${draft.estimatedMinutes} 分钟，含 ${subtasks.length} 个子块）`
+          : `新建任务「${finalTitle}」（预计 ${draft.estimatedMinutes} 分钟）`,
+      });
+    }
+  }
+
   if (actions.length === 0) {
     return {
       ok: false,
@@ -710,9 +1196,10 @@ function handleParseAdjustment(
     fromReplay: true,
     latencyMs: 90,
     data: {
+      status: 'ready',
       understood: true,
       rawInput: trimmed,
-      explanation: `已解析为 ${actions.length} 项结构化日程变更，请确认后应用并触发局部重排。`,
+      explanation: `已解析为 ${actions.length} 项结构化变更，请勾选核对后一次性原子应用。`,
       actions,
     },
   };

@@ -1159,9 +1159,6 @@ export function AppShell() {
                 </span>
               )}
             </LiquidGlassSurface>
-
-            {/* Bottom-Center Floating Liquid Glass Spotlight AI Command Pill (Desktop) / Floating AI Pill (Mobile) */}
-            <AiAdjustmentBar onApplied={() => setActiveTab('calendar')} />
           </div>
         )}
 
@@ -1274,6 +1271,7 @@ export function AppShell() {
       </GlassDrawer>
 
       {/* Global Overlays */}
+      <AiAdjustmentBar onApplied={() => setActiveTab('calendar')} />
       <PendingPlanModal onOpenConstraints={() => setConstraintsOpen(true)} />
       <ImportWizardModal
         open={importOpen}

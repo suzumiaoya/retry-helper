@@ -8,6 +8,9 @@ import { invoke } from '@tauri-apps/api/core';
 import type {
   AdjustmentAction,
   AdjustmentPlan,
+  AdjustmentPlanStatus,
+  AiConversationTurn,
+  Constraints,
   Course,
   CourseSlot,
   DayOfWeek,
@@ -17,13 +20,21 @@ import type {
   LlmFailureReason,
   LlmFeature,
   ParsedTaskDraft,
+  PeriodItem,
   Settings,
+  StudyNoteAnnotationItem,
   Task,
   TaskPriority,
   TaskSplitItem,
   TaskSplitSuggestion,
   TimePreference,
 } from '../core/types';
+import {
+  normalizeConstraintsPatch,
+  validateConstraintsPatch,
+  validatePeriodTable,
+  validateTermStartDate,
+} from '../core/ai/compoundValidator';
 import {
   formatLocalDate,
   formatLocalDateTime,
@@ -73,22 +84,37 @@ JSON Schema:
 }`,
 
   parse_adjustment: `[PromptVersion: ${PROMPT_VERSION}]
-你是“智能课程日程与学习规划系统”的日程调整语义解析助手。
-你的职责：把用户的自然语言调整指令解析为结构化变更列表（actions），不要直接安排时间。
+你是“智能课程日程与学习规划系统”的统一 AI Copilot 语义解析助手。
+你的职责：将用户的自然语言、整段班群/教务通知或截图内容，一次性解析为严格符合 Schema 的结构化复合变更列表（actions），不要直接安排具体排程块时间（排程由确定性求解器完成）。
 仅输出 JSON 对象。
-允许的 action.type 及字段：
+
+允许在单次回复的 actions 数组中自由组合以下 11 类动作：
 1. "add_unavailable": { type, label, dayOfWeek?: 1..7|null, date?: "YYYY-MM-DD"|null, startTime: "HH:mm", endTime: "HH:mm", summary }
 2. "cancel_course_slot": { type, courseSlotId?, courseName?, dayOfWeek?: 1..7, date?: "YYYY-MM-DD", startTime?: "HH:mm", endTime?: "HH:mm", week?: number, scope: "this_week"|"all_weeks", summary }
 3. "add_fixed_event": { type, title, eventType: "reschedule"|"makeup"|"exam"|"personal", startTime: "YYYY-MM-DDTHH:mm:ss", endTime: "YYYY-MM-DDTHH:mm:ss", allDay?: boolean, courseId?: string|null, summary }
 4. "remove_fixed_event": { type, fixedEventId, summary }
 5. "update_task": { type, taskId?, taskTitleHint?, patch: { deadline?: string|null, priority?: "high"|"medium"|"low", estimatedMinutes?: number, timePreference?: "any"|"day"|"night" }, summary }
 6. "add_course_restriction": { type, courseId?, courseName?, date?: "YYYY-MM-DD"|null, dayOfWeek?: 1..7|null, startTime: "HH:mm", endTime: "HH:mm", summary }
+7. "update_term_start": { type, termStartDate: "YYYY-MM-DD", alignToMonday?: boolean, summary }
+8. "update_periods": { type, periods: [{ period: 1..20, startTime: "HH:mm", endTime: "HH:mm" }], summary }
+9. "update_constraints": { type, patch: { dailyStartTime?: "HH:mm", dailyEndTime?: "HH:mm", maxDailyMinutes?: 60..960, minBlockMinutes?: 15..360, maxBlockMinutes?: 15..360, breakMinutes?: 0..120, bufferRatio?: 0..0.5, enableExamBoost?: boolean }, summary }
+10. "create_task": { type, title, courseId?: string|null, courseNameHint?: string|null, deadline?: "YYYY-MM-DDTHH:mm:ss"|null, estimatedMinutes: number, splittable?: boolean, priority?: "high"|"medium"|"low", timePreference?: "any"|"day"|"night", notes?: string, subtasks?: [{ title, estimatedMinutes, notes? }], summary }（若提供 subtasks，各子块 estimatedMinutes 之和必须严格等于 estimatedMinutes）
+11. "annotate_study_notes": { type, courseId?: string|null, courseName?: string|null, items: [{ titleHint?: string, blockIndex?: number, notes: string }], summary }
+
+【关键追问澄清规则 — 严禁瞎猜】
+- 当复合需求中存在关键信息缺失或歧义时（例如用户只说“第一节 8:20、最后一节 21:30、第一周在 9 月初”，但未明确具体哪一天开学、每节课多少分钟、课间与午休/晚课边界；或未明确关键考试日期），严禁凭空猜测或胡乱编造！
+- 必须返回 "status": "need_clarification"，"understood": true，在 "actions" 中保留已经明确的部分（若尚未有可确定动作则为空数组 []），并在 "questions" 中列出 1~3 个精准、简短的中文问题追问用户。
+- 收到用户在多轮 conversationHistory 中的补充回答后，结合上下文一次性输出完整、可直接应用的 "status": "ready" 计划。
+- 若输入完全无法理解（如乱码或与学习日程无关），返回 "status": "unrecognized", "understood": false, "actions": []。
+
 顶层 JSON Schema:
 {
-  "understood": "boolean (若无法理解或指令无效则 false)",
+  "status": "'ready' | 'need_clarification' | 'unrecognized'",
+  "understood": "boolean",
   "rawInput": "string",
-  "explanation": "string (简明中文说明将要做什么修改，或无法解析的原因)",
+  "explanation": "string (简明中文说明已理解的复合变更、追问原因或无法解析的原因)",
   "actions": [ ... ],
+  "questions": ["string (仅在 status 为 need_clarification 时必填，1~3 条精准中文追问)"],
   "validationErrors": ["string"] (可选)
 }`,
 
@@ -107,12 +133,19 @@ export interface LlmContext {
   tasks?: Task[];
   courseSlots?: CourseSlot[];
   settings?: Settings;
+  constraints?: Constraints;
+  conversationHistory?: AiConversationTurn[];
+  imageDataUrl?: string;
   now?: Date;
 }
 
+export type LlmMessageContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } };
+
 export interface LlmChatMessage {
-  role: 'system' | 'user';
-  content: string;
+  role: 'system' | 'user' | 'assistant';
+  content: string | LlmMessageContentPart[];
 }
 
 export interface LlmRequestPayload {
@@ -171,6 +204,26 @@ export function getOutboundFieldsPreview(
       note: '课程星期、节次与周次（用于停课/调课语义匹配）',
     },
     {
+      field: 'periods',
+      included: true,
+      note: '当前节次作息时间表（用于校对上下课时间与节次）',
+    },
+    {
+      field: 'constraints',
+      included: true,
+      note: '排程约束参数（每日上限、可排程时间窗口与单块时长）',
+    },
+    {
+      field: 'conversationHistory',
+      included: true,
+      note: '当前会话的多轮追问上下文（仅在多轮澄清时随本轮一并发送）',
+    },
+    {
+      field: 'imageAttachment',
+      included: true,
+      note: '仅在主动上传截图时发送压缩图片，用于识别教务/考试/群通知',
+    },
+    {
       field: 'teacherName',
       included: Boolean(config.sendTeacherName),
       note: config.sendTeacherName
@@ -225,7 +278,37 @@ export function buildLlmRequestPayload(
     userPayload.semester = {
       termStartDate: context.settings.termStartDate,
       currentWeek: context.settings.currentWeek,
+      minutesPerPeriod: context.settings.minutesPerPeriod,
+      periods: context.settings.periods.map((p) => ({
+        period: p.period,
+        startTime: p.startTime,
+        endTime: p.endTime,
+      })),
     };
+  }
+
+  if (context?.constraints) {
+    userPayload.constraints = {
+      dailyStartTime: context.constraints.dailyStartTime,
+      dailyEndTime: context.constraints.dailyEndTime,
+      maxDailyMinutes: context.constraints.maxDailyMinutes,
+      minBlockMinutes: context.constraints.minBlockMinutes,
+      maxBlockMinutes: context.constraints.maxBlockMinutes,
+      breakMinutes: context.constraints.breakMinutes,
+      bufferRatio: context.constraints.bufferRatio,
+      enableExamBoost: context.constraints.enableExamBoost,
+      unavailableSlotsCount: context.constraints.unavailableSlots.length,
+    };
+  }
+
+  if (context?.conversationHistory && context.conversationHistory.length > 0) {
+    userPayload.conversationHistory = context.conversationHistory
+      .slice(-10)
+      .map((turn) => ({
+        role: turn.role,
+        text: turn.text,
+        ...(turn.hasImage ? { hasImage: true } : {}),
+      }));
   }
 
   if (context?.courses && context.courses.length > 0) {
@@ -264,9 +347,28 @@ export function buildLlmRequestPayload(
     });
   }
 
+  const serializedPayload = JSON.stringify(userPayload);
+  const imageDataUrl =
+    typeof context?.imageDataUrl === 'string'
+      ? context.imageDataUrl.trim()
+      : '';
+
+  const userMessage: LlmChatMessage = imageDataUrl
+    ? {
+        role: 'user',
+        content: [
+          { type: 'text', text: serializedPayload },
+          { type: 'image_url', image_url: { url: imageDataUrl } },
+        ],
+      }
+    : {
+        role: 'user',
+        content: serializedPayload,
+      };
+
   const messages: LlmChatMessage[] = [
     { role: 'system', content: SYSTEM_PROMPTS[feature] },
-    { role: 'user', content: JSON.stringify(userPayload) },
+    userMessage,
   ];
 
   if (retryHint) {
@@ -864,6 +966,269 @@ function validateAdjustmentAction(
       };
     }
 
+    case 'update_term_start': {
+      if (typeof raw.termStartDate !== 'string') {
+        return {
+          ok: false,
+          error: `actions[${index}] (update_term_start) 缺少有效的 termStartDate`,
+        };
+      }
+      const checked = validateTermStartDate(raw.termStartDate);
+      if (!checked.valid || !checked.normalizedDate) {
+        return {
+          ok: false,
+          error: `actions[${index}] (update_term_start) ${checked.error ?? '日期无效'}`,
+        };
+      }
+      return {
+        ok: true,
+        data: {
+          type: 'update_term_start',
+          termStartDate: checked.normalizedDate,
+          ...(typeof raw.alignToMonday === 'boolean'
+            ? { alignToMonday: raw.alignToMonday }
+            : {}),
+          summary,
+        },
+      };
+    }
+
+    case 'update_periods': {
+      if (!Array.isArray(raw.periods)) {
+        return {
+          ok: false,
+          error: `actions[${index}] (update_periods) periods 必须是数组`,
+        };
+      }
+      const checked = validatePeriodTable(raw.periods as PeriodItem[]);
+      if (!checked.valid || !checked.normalizedPeriods) {
+        return {
+          ok: false,
+          error: `actions[${index}] (update_periods) ${checked.errors[0] ?? '节次表无效'}`,
+        };
+      }
+      return {
+        ok: true,
+        data: {
+          type: 'update_periods',
+          periods: checked.normalizedPeriods,
+          summary,
+        },
+      };
+    }
+
+    case 'update_constraints': {
+      if (!isPlainObject(raw.patch)) {
+        return {
+          ok: false,
+          error: `actions[${index}] (update_constraints) 缺少 patch 对象`,
+        };
+      }
+      const normalized = normalizeConstraintsPatch(raw.patch);
+      const checked = validateConstraintsPatch(normalized);
+      if (!checked.valid || !checked.normalizedPatch) {
+        return {
+          ok: false,
+          error: `actions[${index}] (update_constraints) ${checked.errors[0] ?? '约束参数无效'}`,
+        };
+      }
+      return {
+        ok: true,
+        data: {
+          type: 'update_constraints',
+          patch: checked.normalizedPatch,
+          summary,
+        },
+      };
+    }
+
+    case 'create_task': {
+      const title = typeof raw.title === 'string' ? raw.title.trim() : '';
+      if (!title) {
+        return {
+          ok: false,
+          error: `actions[${index}] (create_task) 缺少有效的任务标题 (title)`,
+        };
+      }
+      const rawMinutes = Number(raw.estimatedMinutes);
+      if (!Number.isFinite(rawMinutes) || rawMinutes <= 0 || rawMinutes > 2400) {
+        return {
+          ok: false,
+          error: `actions[${index}] (create_task) estimatedMinutes 必须为 1~2400 之间的正数`,
+        };
+      }
+      const estimatedMinutes = Math.round(rawMinutes);
+
+      let deadline: string | null = null;
+      try {
+        deadline = normalizeDateTimeStr(raw.deadline);
+      } catch {
+        return {
+          ok: false,
+          error: `actions[${index}] (create_task) deadline 格式无效`,
+        };
+      }
+
+      const priority: TaskPriority | undefined =
+        raw.priority === undefined
+          ? undefined
+          : VALID_PRIORITIES.has(raw.priority as TaskPriority)
+            ? (raw.priority as TaskPriority)
+            : ('' as TaskPriority);
+      if (raw.priority !== undefined && !priority) {
+        return {
+          ok: false,
+          error: `actions[${index}] (create_task) priority 必须为 high/medium/low`,
+        };
+      }
+
+      const timePreference: TimePreference | undefined =
+        raw.timePreference === undefined
+          ? undefined
+          : VALID_TIME_PREFS.has(raw.timePreference as TimePreference)
+            ? (raw.timePreference as TimePreference)
+            : ('' as TimePreference);
+      if (raw.timePreference !== undefined && !timePreference) {
+        return {
+          ok: false,
+          error: `actions[${index}] (create_task) timePreference 必须为 any/day/night`,
+        };
+      }
+
+      let subtasks: TaskSplitItem[] | undefined;
+      if (raw.subtasks !== undefined && raw.subtasks !== null) {
+        if (!Array.isArray(raw.subtasks)) {
+          return {
+            ok: false,
+            error: `actions[${index}] (create_task) subtasks 必须是数组`,
+          };
+        }
+        if (raw.subtasks.length > 0) {
+          const parsedSubs: TaskSplitItem[] = [];
+          let sum = 0;
+          for (let j = 0; j < raw.subtasks.length; j++) {
+            const sub = raw.subtasks[j];
+            if (!isPlainObject(sub)) {
+              return {
+                ok: false,
+                error: `actions[${index}] (create_task) subtasks[${j}] 必须是对象`,
+              };
+            }
+            const subTitle =
+              typeof sub.title === 'string' ? sub.title.trim() : '';
+            const subMins = Math.round(Number(sub.estimatedMinutes));
+            if (!subTitle || !Number.isFinite(subMins) || subMins <= 0) {
+              return {
+                ok: false,
+                error: `actions[${index}] (create_task) subtasks[${j}] 缺少有效标题或耗时`,
+              };
+            }
+            sum += subMins;
+            parsedSubs.push({
+              title: subTitle,
+              estimatedMinutes: subMins,
+              ...(typeof sub.notes === 'string' ? { notes: sub.notes } : {}),
+            });
+          }
+          if (sum !== estimatedMinutes) {
+            return {
+              ok: false,
+              error: `actions[${index}] (create_task) 子任务总耗时 (${sum} 分钟) 与主任务耗时 (${estimatedMinutes} 分钟) 不一致`,
+            };
+          }
+          subtasks = parsedSubs;
+        }
+      }
+
+      return {
+        ok: true,
+        data: {
+          type: 'create_task',
+          title,
+          courseId:
+            typeof raw.courseId === 'string' && raw.courseId.trim()
+              ? raw.courseId.trim()
+              : null,
+          courseNameHint:
+            typeof raw.courseNameHint === 'string' && raw.courseNameHint.trim()
+              ? raw.courseNameHint.trim()
+              : null,
+          deadline,
+          estimatedMinutes,
+          ...(typeof raw.splittable === 'boolean'
+            ? { splittable: raw.splittable }
+            : {}),
+          ...(priority ? { priority } : {}),
+          ...(timePreference ? { timePreference } : {}),
+          ...(typeof raw.notes === 'string' ? { notes: raw.notes } : {}),
+          ...(subtasks ? { subtasks } : {}),
+          summary,
+        },
+      };
+    }
+
+    case 'annotate_study_notes': {
+      if (!Array.isArray(raw.items) || raw.items.length === 0) {
+        return {
+          ok: false,
+          error: `actions[${index}] (annotate_study_notes) items 不能为空数组`,
+        };
+      }
+      const items: StudyNoteAnnotationItem[] = [];
+      for (let j = 0; j < raw.items.length; j++) {
+        const entry = raw.items[j];
+        if (!isPlainObject(entry)) {
+          return {
+            ok: false,
+            error: `actions[${index}] (annotate_study_notes) items[${j}] 必须是对象`,
+          };
+        }
+        const notes = typeof entry.notes === 'string' ? entry.notes.trim() : '';
+        if (!notes) {
+          return {
+            ok: false,
+            error: `actions[${index}] (annotate_study_notes) items[${j}] 缺少有效的备注内容 (notes)`,
+          };
+        }
+        if (
+          entry.blockIndex !== undefined &&
+          entry.blockIndex !== null &&
+          (!Number.isInteger(Number(entry.blockIndex)) ||
+            Number(entry.blockIndex) < 1)
+        ) {
+          return {
+            ok: false,
+            error: `actions[${index}] (annotate_study_notes) items[${j}].blockIndex 必须为正整数`,
+          };
+        }
+        items.push({
+          ...(typeof entry.titleHint === 'string' && entry.titleHint.trim()
+            ? { titleHint: entry.titleHint.trim() }
+            : {}),
+          ...(entry.blockIndex !== undefined && entry.blockIndex !== null
+            ? { blockIndex: Math.trunc(Number(entry.blockIndex)) }
+            : {}),
+          notes,
+        });
+      }
+      return {
+        ok: true,
+        data: {
+          type: 'annotate_study_notes',
+          courseId:
+            typeof raw.courseId === 'string' && raw.courseId.trim()
+              ? raw.courseId.trim()
+              : null,
+          courseName:
+            typeof raw.courseName === 'string' && raw.courseName.trim()
+              ? raw.courseName.trim()
+              : null,
+          items,
+          summary,
+        },
+      };
+    }
+
     default:
       return {
         ok: false,
@@ -871,6 +1236,12 @@ function validateAdjustmentAction(
       };
   }
 }
+
+const VALID_PLAN_STATUSES = new Set<AdjustmentPlanStatus>([
+  'ready',
+  'need_clarification',
+  'unrecognized',
+]);
 
 function validateAdjustmentPlan(
   raw: unknown,
@@ -880,9 +1251,31 @@ function validateAdjustmentPlan(
     return { ok: false, error: 'parse_adjustment 返回结果必须是对象' };
   }
 
-  if (typeof raw.understood !== 'boolean') {
+  let status: AdjustmentPlanStatus | undefined;
+  if (raw.status !== undefined) {
+    if (
+      typeof raw.status !== 'string' ||
+      !VALID_PLAN_STATUSES.has(raw.status as AdjustmentPlanStatus)
+    ) {
+      return {
+        ok: false,
+        error: 'status 必须为 ready / need_clarification / unrecognized',
+      };
+    }
+    status = raw.status as AdjustmentPlanStatus;
+  }
+
+  let understood: boolean;
+  if (typeof raw.understood === 'boolean') {
+    understood = raw.understood;
+  } else if (status !== undefined) {
+    understood = status !== 'unrecognized';
+  } else {
     return { ok: false, error: '缺少 understood 布尔字段' };
   }
+
+  const effectiveStatus: AdjustmentPlanStatus =
+    status ?? (understood ? 'ready' : 'unrecognized');
 
   const explanation =
     typeof raw.explanation === 'string' ? raw.explanation.trim() : '';
@@ -903,11 +1296,32 @@ function validateAdjustmentPlan(
     actions.push(validated.data);
   }
 
-  if (raw.understood && actions.length === 0) {
-    return {
-      ok: false,
-      error: 'understood 为 true 时 actions 不能为空',
-    };
+  const questions = Array.isArray(raw.questions)
+    ? raw.questions
+        .filter((item): item is string => typeof item === 'string')
+        .map((q) => q.trim())
+        .filter(Boolean)
+        .slice(0, 4)
+    : undefined;
+
+  if (effectiveStatus === 'need_clarification') {
+    if (!questions || questions.length === 0) {
+      return {
+        ok: false,
+        error: 'status 为 need_clarification 时必须提供 1~4 条追问 (questions)',
+      };
+    }
+    understood = true;
+  } else if (effectiveStatus === 'ready') {
+    if (actions.length === 0) {
+      return {
+        ok: false,
+        error: 'understood 为 true（status=ready）时 actions 不能为空',
+      };
+    }
+    understood = true;
+  } else {
+    understood = false;
   }
 
   const validationErrors = Array.isArray(raw.validationErrors)
@@ -917,13 +1331,15 @@ function validateAdjustmentPlan(
   return {
     ok: true,
     data: {
-      understood: raw.understood,
+      understood,
+      status: effectiveStatus,
       rawInput:
         typeof raw.rawInput === 'string' && raw.rawInput.trim()
           ? raw.rawInput
           : fallbackRawInput,
       explanation,
       actions,
+      ...(questions && questions.length > 0 ? { questions } : {}),
       ...(validationErrors && validationErrors.length > 0
         ? { validationErrors }
         : {}),
@@ -1602,10 +2018,21 @@ export async function callLlm<T>(
     );
 
     if (!transport.ok) {
+      const hasImageAttachment = Boolean(context?.imageDataUrl?.trim());
+      const isVisionUnsupported =
+        hasImageAttachment &&
+        transport.reason === 'http_error' &&
+        /HTTP\s*400|HTTP\s*422/i.test(transport.message) &&
+        /image|vision|multimodal|image_url|content.*array|unsupported.*media|not\s+support.*image|invalid.*content/i.test(
+          transport.message
+        );
+
       lastError = {
         ok: false,
         reason: transport.reason,
-        message: transport.message,
+        message: isVisionUnsupported
+          ? '当前所选模型不支持图片/视觉识别（接口返回 400）。请在「设置 → 大模型」切换支持视觉的多模态模型（如 gpt-4o / qwen-vl / gemini / claude 等），或移除截图后直接粘贴通知文字解析。'
+          : transport.message,
         step: 'network_request',
       };
       // Retry once only on timeout
