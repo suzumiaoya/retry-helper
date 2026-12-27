@@ -9,16 +9,20 @@ import {
   Download,
   Eye,
   EyeOff,
+  FolderOpen,
+  HardDrive,
   History,
   Image as ImageIcon,
   KeyRound,
   Link2,
+  Monitor,
   Moon,
   Mountain,
   Palette,
   Plus,
   Radio,
   RotateCcw,
+  Save,
   Shield,
   ShieldCheck,
   SlidersHorizontal,
@@ -44,7 +48,15 @@ import {
   getWeekNumberForDate,
   timeStrToMinutes,
 } from '@/core/dateUtils';
+import {
+  getDesktopInfo,
+  getPlatformDisplayName,
+  openDesktopDataDir,
+  saveDesktopBackupSnapshot,
+  type DesktopRuntimeInfo,
+} from '@/services/desktop';
 import { getOutboundFieldsPreview, testLlmConnection } from '@/services/llm';
+import { isTauriRuntime } from '@/services/storage';
 import { useAppStore } from '@/store/useAppStore';
 import {
   ConfirmDialog,
@@ -273,6 +285,29 @@ export function SettingsView({ requestedSection }: SettingsViewProps = {}) {
   );
   const importFileRef = useRef<HTMLInputElement>(null);
 
+  // Desktop / Tauri native runtime state
+  const isDesktopApp = isTauriRuntime();
+  const [desktopInfo, setDesktopInfo] = useState<DesktopRuntimeInfo | null>(
+    null,
+  );
+  const [openingDataDir, setOpeningDataDir] = useState(false);
+  const [savingSnapshot, setSavingSnapshot] = useState(false);
+
+  useEffect(() => {
+    if (!isDesktopApp) {
+      return;
+    }
+    let cancelled = false;
+    void getDesktopInfo().then((info) => {
+      if (!cancelled && info) {
+        setDesktopInfo(info);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isDesktopApp]);
+
   useEffect(() => {
     setTermStartDate(settings.termStartDate);
     setCurrentWeekOverride(
@@ -470,6 +505,46 @@ export function SettingsView({ requestedSection }: SettingsViewProps = {}) {
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
     toast.success('已导出 JSON 备份文件');
+  };
+
+  const handleOpenDataDir = async () => {
+    setOpeningDataDir(true);
+    try {
+      const res = await openDesktopDataDir();
+      if (res.ok) {
+        const isMobile =
+          desktopInfo?.platform === 'android' ||
+          desktopInfo?.platform === 'ios';
+        toast.success(
+          isMobile
+            ? `本地数据目录：${res.path}`
+            : `已打开本地数据目录：${res.path}`,
+        );
+      } else {
+        toast.error(res.error);
+      }
+    } finally {
+      setOpeningDataDir(false);
+    }
+  };
+
+  const handleSaveDesktopSnapshot = async () => {
+    setSavingSnapshot(true);
+    try {
+      const now = new Date();
+      const pad = (n: number) => String(n).padStart(2, '0');
+      const stamp = `${formatLocalDate(now)}_${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`;
+      const filename = `smart-schedule-snapshot-${stamp}.json`;
+      const content = exportBackupJson();
+      const res = await saveDesktopBackupSnapshot(filename, content);
+      if (res.ok) {
+        toast.success(`本地备份快照已保存：${res.path}`);
+      } else {
+        toast.error(res.error);
+      }
+    } finally {
+      setSavingSnapshot(false);
+    }
   };
 
   const handlePickBackupFile = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1138,6 +1213,17 @@ export function SettingsView({ requestedSection }: SettingsViewProps = {}) {
             padding="lg"
             title="AI 与隐私"
             subtitle="OpenAI 兼容接口；API Key 仅保存在本机，大模型仅做自然语言解析，绝不越权改写排程时间"
+            headerAction={
+              isDesktopApp ? (
+                <GlassBadge variant="success" dot>
+                  Rust 原生代理 · 免 CORS
+                </GlassBadge>
+              ) : (
+                <GlassBadge variant="info" dot>
+                  浏览器直连模式
+                </GlassBadge>
+              )
+            }
           >
             <div className="space-y-5">
               {/* Replay Mode Control */}
@@ -1359,115 +1445,216 @@ export function SettingsView({ requestedSection }: SettingsViewProps = {}) {
 
         {/* Section 4: 备份与演示 (FR-601..604) */}
         {activeSection === 'backup' && (
-          <GlassCard
-            padding="lg"
-            title="备份与演示"
-            subtitle="纯本机持久化存储；支持完整 JSON 导入导出、快照恢复与示例课表一键体验"
-          >
-            <div className="space-y-5">
-              {/* Storage Stats */}
-              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                <div className="lg-tile rounded-2xl px-3.5 py-3">
-                  <div className="text-[11px] lg-text-muted">课程</div>
-                  <div className="mt-0.5 text-lg font-bold tabular-nums lg-text-primary">
-                    {courses.length}
+          <div className="space-y-4">
+            <GlassCard
+              padding="lg"
+              title="备份与演示"
+              subtitle="纯本机持久化存储；支持完整 JSON 导入导出、快照恢复与示例课表一键体验"
+            >
+              <div className="space-y-5">
+                {/* Storage Stats */}
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                  <div className="lg-tile rounded-2xl px-3.5 py-3">
+                    <div className="text-[11px] lg-text-muted">课程</div>
+                    <div className="mt-0.5 text-lg font-bold tabular-nums lg-text-primary">
+                      {courses.length}
+                    </div>
+                  </div>
+                  <div className="lg-tile rounded-2xl px-3.5 py-3">
+                    <div className="text-[11px] lg-text-muted">任务</div>
+                    <div className="mt-0.5 text-lg font-bold tabular-nums lg-text-primary">
+                      {tasks.length}
+                    </div>
+                  </div>
+                  <div className="lg-tile rounded-2xl px-3.5 py-3">
+                    <div className="text-[11px] lg-text-muted">排程块</div>
+                    <div className="mt-0.5 text-lg font-bold tabular-nums lg-text-primary">
+                      {blocks.length}
+                    </div>
+                  </div>
+                  <div className="lg-tile rounded-2xl px-3.5 py-3">
+                    <div className="text-[11px] lg-text-muted">历史快照</div>
+                    <div className="mt-0.5 text-lg font-bold tabular-nums text-indigo-600 dark:text-indigo-400">
+                      {snapshots.length} / 10
+                    </div>
                   </div>
                 </div>
-                <div className="lg-tile rounded-2xl px-3.5 py-3">
-                  <div className="text-[11px] lg-text-muted">任务</div>
-                  <div className="mt-0.5 text-lg font-bold tabular-nums lg-text-primary">
-                    {tasks.length}
-                  </div>
-                </div>
-                <div className="lg-tile rounded-2xl px-3.5 py-3">
-                  <div className="text-[11px] lg-text-muted">排程块</div>
-                  <div className="mt-0.5 text-lg font-bold tabular-nums lg-text-primary">
-                    {blocks.length}
-                  </div>
-                </div>
-                <div className="lg-tile rounded-2xl px-3.5 py-3">
-                  <div className="text-[11px] lg-text-muted">历史快照</div>
-                  <div className="mt-0.5 text-lg font-bold tabular-nums text-indigo-600 dark:text-indigo-400">
-                    {snapshots.length} / 10
-                  </div>
-                </div>
-              </div>
 
-              {/* Backup & Restore Actions */}
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                <GlassButton
-                  variant="secondary"
-                  icon={<Download className="h-4 w-4" />}
-                  onClick={handleExportBackup}
-                >
-                  导出 JSON 备份
-                </GlassButton>
-                <GlassButton
-                  variant="secondary"
-                  icon={<Upload className="h-4 w-4" />}
-                  onClick={() => importFileRef.current?.click()}
-                >
-                  导入 JSON 恢复
-                </GlassButton>
-                <GlassButton
-                  variant="secondary"
-                  icon={<History className="h-4 w-4" />}
-                  disabled={snapshots.length === 0}
-                  onClick={() => setRestoreInitOpen(true)}
-                >
-                  恢复最早快照
-                </GlassButton>
-                <GlassButton
-                  variant="primary"
-                  icon={<Sparkles className="h-4 w-4" />}
-                  onClick={() => setDemoConfirmOpen(true)}
-                >
-                  一键加载演示数据
-                </GlassButton>
-              </div>
+                {/* Backup & Restore Actions */}
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <GlassButton
+                    variant="secondary"
+                    icon={<Download className="h-4 w-4" />}
+                    onClick={handleExportBackup}
+                  >
+                    导出 JSON 备份
+                  </GlassButton>
+                  <GlassButton
+                    variant="secondary"
+                    icon={<Upload className="h-4 w-4" />}
+                    onClick={() => importFileRef.current?.click()}
+                  >
+                    导入 JSON 恢复
+                  </GlassButton>
+                  <GlassButton
+                    variant="secondary"
+                    icon={<History className="h-4 w-4" />}
+                    disabled={snapshots.length === 0}
+                    onClick={() => setRestoreInitOpen(true)}
+                  >
+                    恢复最早快照
+                  </GlassButton>
+                  <GlassButton
+                    variant="primary"
+                    icon={<Sparkles className="h-4 w-4" />}
+                    onClick={() => setDemoConfirmOpen(true)}
+                  >
+                    一键加载演示数据
+                  </GlassButton>
+                </div>
 
-              <input
-                ref={importFileRef}
-                type="file"
-                accept=".json,application/json"
-                className="hidden"
-                onChange={handlePickBackupFile}
-              />
-
-              {/* Quick Replay Toggle */}
-              <div className="lg-tile flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3">
-                <GlassSwitch
-                  checked={llmConfig.replayMode}
-                  onChange={(checked) => void handleToggleReplayMode(checked)}
-                  label="离线演示回放模式"
-                  description="答辩或离线演示时使用内置预录 AI 响应，零外部请求"
+                <input
+                  ref={importFileRef}
+                  type="file"
+                  accept=".json,application/json"
+                  className="hidden"
+                  onChange={handlePickBackupFile}
                 />
-              </div>
 
-              {/* Danger Zone */}
-              <div className="lg-divider flex flex-wrap items-center justify-between gap-3 border-t pt-4">
-                <div>
-                  <div className="text-sm font-semibold text-rose-700 dark:text-rose-300">
-                    重置本机全部数据
+                {/* Quick Replay Toggle */}
+                <div className="lg-tile flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3">
+                  <GlassSwitch
+                    checked={llmConfig.replayMode}
+                    onChange={(checked) => void handleToggleReplayMode(checked)}
+                    label="离线演示回放模式"
+                    description="答辩或离线演示时使用内置预录 AI 响应，零外部请求"
+                  />
+                </div>
+
+                {/* Danger Zone */}
+                <div className="lg-divider flex flex-wrap items-center justify-between gap-3 border-t pt-4">
+                  <div>
+                    <div className="text-sm font-semibold text-rose-700 dark:text-rose-300">
+                      重置本机全部数据
+                    </div>
+                    <div className="mt-0.5 text-xs lg-text-muted">
+                      清空课程、任务、日程块、学习档案、历史快照及本地 API Key。
+                    </div>
                   </div>
-                  <div className="mt-0.5 text-xs lg-text-muted">
-                    清空课程、任务、日程块、学习档案、历史快照及本地 API Key。
+                  <GlassButton
+                    variant="danger"
+                    size="sm"
+                    icon={<Trash2 className="h-3.5 w-3.5" />}
+                    onClick={() => {
+                      setClearAllChecked(false);
+                      setClearAllOpen(true);
+                    }}
+                  >
+                    一键清空全部数据
+                  </GlassButton>
+                </div>
+              </div>
+            </GlassCard>
+
+            {/* Desktop Native Runtime & Local Storage Capabilities */}
+            <GlassCard
+              padding="lg"
+              title="运行环境与桌面原生能力"
+              subtitle={
+                isDesktopApp
+                  ? 'Tauri v2 原生运行时：支持本地应用目录原子持久化与免 CORS 大模型代理'
+                  : '当前运行于 Web 浏览器环境，数据存储于本机 localStorage'
+              }
+              headerAction={
+                isDesktopApp ? (
+                  <GlassBadge variant="success" dot>
+                    原生客户端
+                  </GlassBadge>
+                ) : (
+                  <GlassBadge variant="info" dot>
+                    Web 浏览器模式
+                  </GlassBadge>
+                )
+              }
+            >
+              {isDesktopApp ? (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                    <div className="lg-tile rounded-2xl px-3.5 py-3">
+                      <div className="flex items-center gap-1.5 text-[11px] lg-text-muted">
+                        <Monitor className="h-3.5 w-3.5 text-blue-500" />
+                        系统平台与架构
+                      </div>
+                      <div className="mt-1 text-sm font-semibold lg-text-primary">
+                        {desktopInfo
+                          ? `${getPlatformDisplayName(desktopInfo.platform)} · ${desktopInfo.arch}`
+                          : '正在读取运行环境...'}
+                      </div>
+                    </div>
+
+                    <div className="lg-tile rounded-2xl px-3.5 py-3">
+                      <div className="text-[11px] lg-text-muted">客户端版本</div>
+                      <div className="mt-1 text-sm font-semibold tabular-nums lg-text-primary">
+                        {desktopInfo ? `v${desktopInfo.appVersion}` : '—'}
+                      </div>
+                    </div>
+
+                    <div className="lg-tile rounded-2xl px-3.5 py-3">
+                      <div className="text-[11px] lg-text-muted">大模型代理</div>
+                      <div className="mt-1 text-sm font-semibold text-emerald-600 dark:text-emerald-400">
+                        {desktopInfo?.llmProxyEnabled !== false
+                          ? 'Rust 原生代理已启用'
+                          : '未启用'}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="lg-tile space-y-1 rounded-2xl px-3.5 py-3">
+                    <div className="flex items-center gap-1.5 text-[11px] font-medium lg-text-muted">
+                      <HardDrive className="h-3.5 w-3.5 text-indigo-500" />
+                      本地数据目录路径
+                    </div>
+                    <div className="overflow-x-auto font-mono text-xs break-all lg-text-primary">
+                      {desktopInfo?.dataDir ?? '正在获取本地数据目录...'}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <GlassButton
+                      variant="secondary"
+                      size="sm"
+                      icon={<FolderOpen className="h-4 w-4" />}
+                      loading={openingDataDir}
+                      onClick={() => void handleOpenDataDir()}
+                    >
+                      打开本地数据目录
+                    </GlassButton>
+                    <GlassButton
+                      variant="primary"
+                      size="sm"
+                      icon={<Save className="h-4 w-4" />}
+                      loading={savingSnapshot}
+                      onClick={() => void handleSaveDesktopSnapshot()}
+                    >
+                      保存本地备份快照
+                    </GlassButton>
                   </div>
                 </div>
-                <GlassButton
-                  variant="danger"
-                  size="sm"
-                  icon={<Trash2 className="h-3.5 w-3.5" />}
-                  onClick={() => {
-                    setClearAllChecked(false);
-                    setClearAllOpen(true);
-                  }}
-                >
-                  一键清空全部数据
-                </GlassButton>
-              </div>
-            </div>
-          </GlassCard>
+              ) : (
+                <div className="lg-tile flex flex-col gap-2 rounded-2xl px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2 text-xs font-semibold lg-text-primary">
+                      <Monitor className="h-4 w-4 text-blue-500" />
+                      <span>当前为浏览器 localStorage 模式</span>
+                    </div>
+                    <p className="text-xs leading-relaxed lg-text-muted">
+                      安装 Windows / macOS / Linux 桌面客户端（或 Android 原生客户端）可获得原生本地文件原子存储、本地备份快照目录与免 CORS 大模型代理；iOS / iPadOS 可通过 Safari「添加到主屏幕」离线独立运行。
+                    </p>
+                  </div>
+                </div>
+              )}
+            </GlassCard>
+          </div>
         )}
 
         {/* Section 5: 外观 */}
