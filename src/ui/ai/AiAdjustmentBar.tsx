@@ -591,8 +591,8 @@ export function AiAdjustmentBar({
         </LiquidGlassSurface>
       </div>
 
-      {/* iOS 26 Mobile Floating Liquid Glass AI Pill Button (Cleanly above bottom tab bar) */}
-      <div className="pointer-events-none fixed right-4 bottom-[calc(max(12px,env(safe-area-inset-bottom))+68px)] z-40 md:hidden">
+      {/* iOS 26 Mobile Floating Liquid Glass AI Pill Button (Cleanly 14px above floating bottom tab bar) */}
+      <div className="lg-mobile-ai-fab pointer-events-none fixed z-40 md:hidden">
         <LiquidGlassSurface
           as="button"
           type="button"

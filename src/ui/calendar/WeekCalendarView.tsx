@@ -1504,7 +1504,7 @@ export function WeekCalendarView({
 
   return (
     <div
-      className={`relative flex h-full w-full min-w-0 flex-col overflow-hidden pt-[62px] pr-2.5 pb-2.5 pl-2.5 transition-[padding-left] duration-200 md:pt-[68px] md:pr-3 md:pb-3 md:pl-3 ${
+      className={`lg-mobile-calendar-shell relative flex h-full w-full min-w-0 flex-col overflow-hidden pr-2.5 pl-2.5 transition-[padding-left] duration-200 md:pt-[68px] md:pr-3 md:pb-3 md:pl-3 ${
         sidebarOpen ? 'lg:pl-[260px]' : ''
       }`}
     >
@@ -1889,8 +1889,8 @@ export function WeekCalendarView({
             </div>
           )}
 
-        {/* Internal Scrollable Time Grid Body (bottom pb-[128px] on mobile clears floating tab bar + AI FAB; pb-24 on desktop clears Spotlight pill) */}
-        <div className="lg-scroll relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto pt-[6px] pb-[128px] md:pb-24">
+        {/* Internal Scrollable Time Grid Body (pb-16 clears floating AI pill on mobile; pb-24 clears Spotlight pill on desktop) */}
+        <div className="lg-scroll relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto pt-[6px] pb-16 md:pb-24">
           <div
             className="relative grid"
             style={{
@@ -2352,80 +2352,80 @@ export function WeekCalendarView({
           </div>
         </div>
         </div>
-      </div>
 
-      {/* Welcoming Empty State Overlay (when 0 courses & 0 tasks) */}
-      {showEmptyWelcome && (
-        <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center p-4">
-          <div className="lg-popover lg-animate-scale pointer-events-auto relative w-full max-w-md space-y-4 p-6 text-center">
-            <button
-              type="button"
-              onClick={() => setEmptyDismissed(true)}
-              title="收起引导直接浏览空白周历"
-              aria-label="关闭欢迎卡片"
-              className="lg-btn lg-btn-ghost absolute top-4 right-4 h-7 w-7 rounded-full p-0"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-
-            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#007AFF] text-white shadow-[0_6px_18px_rgba(0,122,255,0.32)] dark:bg-[#0A84FF]">
-              <Sparkles className="h-6 w-6" />
-            </div>
-
-            <div className="space-y-1.5">
-              <h3 className="text-base font-bold tracking-tight lg-text-primary">
-                开启你的清晰一周
-              </h3>
-              <p className="text-xs leading-relaxed lg-text-secondary">
-                导入 WakeUp 课表，或一键体验内置示例课表；也可以直接点击任意空白时段快速添加日程。
-              </p>
-            </div>
-
-            <div className="flex flex-col gap-2 sm:flex-row sm:justify-center">
-              <GlassButton
-                variant="primary"
-                size="md"
-                icon={<Upload className="h-4 w-4" />}
-                onClick={onOpenImport}
-              >
-                导入 WakeUp 课表 (ICS / CSV)
-              </GlassButton>
-              <GlassButton
-                variant="secondary"
-                size="md"
-                icon={<Sparkles className="h-4 w-4 text-indigo-500" />}
-                onClick={() => {
-                  loadDemoData();
-                  toast.success('已加载示例课表与日程，随时可在设置中重置');
-                }}
-              >
-                快速体验示例数据
-              </GlassButton>
-            </div>
-
-            <div className="flex items-center justify-center gap-3 pt-1 text-[11px] lg-text-muted">
-              <button
-                type="button"
-                onClick={() => {
-                  setEmptyDismissed(true);
-                  onOpenTasksDrawer();
-                }}
-                className="cursor-pointer underline-offset-2 hover:underline lg-text-secondary"
-              >
-                直接去任务池新建任务
-              </button>
-              <span>·</span>
+        {/* Welcoming Empty State Overlay (when 0 courses & 0 tasks) */}
+        {showEmptyWelcome && (
+          <div className="pointer-events-none absolute inset-0 z-[18] flex items-center justify-center bg-slate-900/10 px-4 pt-14 pb-6 backdrop-blur-[3px] dark:bg-black/25 md:pt-12 md:pb-6">
+            <div className="lg-empty-welcome-card lg-animate-scale pointer-events-auto relative w-full max-w-md space-y-4 rounded-[22px] border border-black/[0.08] bg-white/95 p-6 text-center shadow-[0_20px_50px_-12px_rgba(15,23,42,0.22),0_4px_16px_-4px_rgba(15,23,42,0.10)] backdrop-blur-xl dark:border-white/[0.14] dark:bg-slate-900/92 dark:shadow-[0_24px_60px_-12px_rgba(0,0,0,0.65)]">
               <button
                 type="button"
                 onClick={() => setEmptyDismissed(true)}
-                className="cursor-pointer underline-offset-2 hover:underline"
+                title="收起引导直接浏览空白周历"
+                aria-label="关闭欢迎卡片"
+                className="lg-btn lg-btn-ghost absolute top-4 right-4 h-7 w-7 rounded-full p-0"
               >
-                点击空白格子手写日程
+                <X className="h-3.5 w-3.5" />
               </button>
+
+              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#007AFF] text-white shadow-[0_6px_18px_rgba(0,122,255,0.32)] dark:bg-[#0A84FF]">
+                <Sparkles className="h-6 w-6" />
+              </div>
+
+              <div className="space-y-1.5">
+                <h3 className="text-base font-bold tracking-tight lg-text-primary">
+                  开启你的清晰一周
+                </h3>
+                <p className="text-xs leading-relaxed lg-text-secondary">
+                  导入 WakeUp 课表，或一键体验内置示例课表；也可以直接点击任意空白时段快速添加日程。
+                </p>
+              </div>
+
+              <div className="flex flex-col gap-2 sm:flex-row sm:justify-center">
+                <GlassButton
+                  variant="primary"
+                  size="md"
+                  icon={<Upload className="h-4 w-4" />}
+                  onClick={onOpenImport}
+                >
+                  导入 WakeUp 课表 (ICS / CSV)
+                </GlassButton>
+                <GlassButton
+                  variant="secondary"
+                  size="md"
+                  icon={<Sparkles className="h-4 w-4 text-indigo-500" />}
+                  onClick={() => {
+                    loadDemoData();
+                    toast.success('已加载示例课表与日程，随时可在设置中重置');
+                  }}
+                >
+                  快速体验示例数据
+                </GlassButton>
+              </div>
+
+              <div className="flex items-center justify-center gap-3 pt-1 text-[11px] lg-text-muted">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEmptyDismissed(true);
+                    onOpenTasksDrawer();
+                  }}
+                  className="cursor-pointer underline-offset-2 hover:underline lg-text-secondary"
+                >
+                  直接去任务池新建任务
+                </button>
+                <span>·</span>
+                <button
+                  type="button"
+                  onClick={() => setEmptyDismissed(true)}
+                  className="cursor-pointer underline-offset-2 hover:underline"
+                >
+                  点击空白格子手写日程
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </div>
 
       {/* ===================================================================== */}
       {/* Click-to-Add Floating Glass Quick-Add Popover                         */}
