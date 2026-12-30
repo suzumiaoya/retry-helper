@@ -1532,6 +1532,10 @@ function WeekCalendarViewImpl({
           <span className="lg-fixed-block inline-block h-3 w-4 rounded-xs" />
           固定占位
         </span>
+        <span className="inline-flex items-center gap-1.5 lg-text-secondary">
+          <span className="lg-fixed-block lg-fixed-block-exam inline-block h-3 w-4 rounded-xs" />
+          考试日程
+        </span>
         {BLOCK_STATUS_ORDER.map((status) => {
           const meta = BLOCK_STATUS_META[status];
           return (
@@ -2006,7 +2010,9 @@ function WeekCalendarViewImpl({
                           key={ev.id}
                           type="button"
                           onClick={() => openEditFixedEventModal(ev)}
-                          className="lg-fixed-block cursor-pointer truncate px-1.5 py-0.5 text-left text-[10px] font-medium"
+                          className={`lg-fixed-block ${
+                            ev.type === 'exam' ? 'lg-fixed-block-exam' : ''
+                          } cursor-pointer truncate px-1.5 py-0.5 text-left text-[10px] font-medium`}
                           title={`${ev.title}（全天 · 点击编辑）`}
                         >
                           {ev.title}
@@ -2017,8 +2023,8 @@ function WeekCalendarViewImpl({
                 </div>
               )}
 
-            {/* Internal Scrollable Time Grid Body (pb-20 clears mobile AI pill; md:pb-4 frees desktop 21:00–23:00 viewport) */}
-            <div className="lg-scroll relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto pt-[6px] pb-20 md:pb-4">
+            {/* Internal Scrollable Time Grid Body (comfortable bottom padding on mobile & desktop) */}
+            <div className="lg-scroll relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto pt-[6px] pb-6 md:pb-4">
               <div
                 className="relative grid"
             style={{
@@ -2219,7 +2225,7 @@ function WeekCalendarViewImpl({
                     },
                   )}
 
-                  {/* Layer 3: Fixed Non-Course Events (FR-501: non-draggable) */}
+                  {/* Layer 3: Fixed Non-Course Events (FR-501: non-draggable; exam coral salience & course overlap protection) */}
                   {timedFixedByDay[dayIdx].map(({ event, startMin, endMin, timeRangeLabel }) => {
                     const s = clamp(startMin, gridStartMin, gridEndMin);
                     const e = clamp(endMin, gridStartMin, gridEndMin);
@@ -2227,6 +2233,10 @@ function WeekCalendarViewImpl({
                     const height = Math.max(
                       isMobileDayView ? 44 : 22,
                       (e - s) * pxPerMin - 2,
+                    );
+                    const isExam = event.type === 'exam';
+                    const overlapsCourse = coursesByDay[dayIdx].some(
+                      (c) => c.startMin < endMin && c.endMin > startMin,
                     );
                     return (
                       <button
@@ -2237,19 +2247,35 @@ function WeekCalendarViewImpl({
                           setQuickAdd(null);
                           openEditFixedEventModal(event);
                         }}
-                        className={`lg-fixed-block absolute z-[5] flex cursor-pointer flex-col justify-start overflow-hidden text-left ${
-                          isMobileDayView
-                            ? 'right-2 left-2 px-3 py-2'
-                            : 'right-1 left-1 px-2 py-1'
-                        }`}
+                        className={`lg-fixed-block ${
+                          isExam ? 'lg-fixed-block-exam' : ''
+                        } absolute flex cursor-pointer flex-col justify-start overflow-hidden text-left ${
+                          overlapsCourse
+                            ? 'z-[9]'
+                            : isMobileDayView
+                              ? 'right-2 left-2 z-[5]'
+                              : 'right-1 left-1 z-[5]'
+                        } ${isMobileDayView ? 'px-3 py-2' : 'px-2 py-1'}`}
                         style={{
                           top: `${(s - gridStartMin) * pxPerMin + 1}px`,
                           height: `${height}px`,
+                          ...(overlapsCourse
+                            ? {
+                                left: '48%',
+                                right: isMobileDayView ? '8px' : '4px',
+                              }
+                            : undefined),
                         }}
                         title={`${event.title}（${FIXED_EVENT_TYPE_LABELS[event.type]} · 不可拖动 · 点击编辑）`}
                       >
                         <div className="flex items-center gap-1.5">
-                          <span className="shrink-0 rounded bg-black/[0.08] px-1 py-0.5 text-[9.5px] font-semibold dark:bg-white/[0.14]">
+                          <span
+                            className={`shrink-0 rounded px-1 py-0.5 text-[9.5px] font-semibold ${
+                              isExam
+                                ? 'bg-rose-500/18 text-rose-700 dark:bg-rose-400/22 dark:text-rose-200'
+                                : 'bg-black/[0.08] dark:bg-white/[0.14]'
+                            }`}
+                          >
                             {FIXED_EVENT_TYPE_LABELS[event.type]}
                           </span>
                           <span
@@ -2503,7 +2529,7 @@ function WeekCalendarViewImpl({
                   开启你的清晰一周
                 </h3>
                 <p className="text-xs leading-relaxed lg-text-secondary">
-                  导入 WakeUp 课表，或一键体验内置示例课表；也可以直接点击任意空白时段快速添加日程。
+                  导入 Excel / WakeUp 课表，或一键体验内置示例课表；也可以直接点击任意空白时段快速添加日程。
                 </p>
               </div>
 
@@ -2514,7 +2540,7 @@ function WeekCalendarViewImpl({
                   icon={<Upload className="h-4 w-4" />}
                   onClick={onOpenImport}
                 >
-                  导入 WakeUp 课表 (ICS / CSV)
+                  导入课表（Excel / ICS / CSV）
                 </GlassButton>
                 <GlassButton
                   variant="secondary"

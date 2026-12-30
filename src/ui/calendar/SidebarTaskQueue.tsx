@@ -308,11 +308,11 @@ export function SidebarTaskQueue({
                         <button
                           type="button"
                           onClick={onTriggerSchedule}
-                          title="触发规则求解器排程"
+                          title="运行排程引擎将待排任务排入本周空档"
                           className="inline-flex cursor-pointer items-center gap-0.5 rounded-full bg-[#007AFF]/12 px-2 py-0.5 text-[10px] font-semibold text-[#0066D6] hover:bg-[#007AFF]/20 dark:bg-[#0A84FF]/22 dark:text-[#66B2FF]"
                         >
                           <Wand2 className="h-2.5 w-2.5" />
-                          <span>排程</span>
+                          <span>一键排程</span>
                         </button>
                       )
                     )}

@@ -62,6 +62,7 @@ import {
   saveDesktopBackupSnapshot,
   type DesktopRuntimeInfo,
 } from '@/services/desktop';
+import { checkForAppUpdate } from '@/services/updater';
 import {
   fetchLlmModels,
   getOutboundFieldsPreview,
@@ -161,6 +162,21 @@ const PROVIDER_PRESETS = [
     model: 'deepseek-chat',
   },
   {
+    providerName: 'Gemini (Google OpenAI 兼容)',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    model: 'gemini-2.5-flash',
+  },
+  {
+    providerName: 'OpenAI',
+    baseUrl: 'https://api.openai.com/v1',
+    model: 'gpt-4o-mini',
+  },
+  {
+    providerName: 'Claude (中转/兼容接口)',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    model: 'anthropic/claude-3.7-sonnet',
+  },
+  {
     providerName: '通义千问 (DashScope)',
     baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
     model: 'qwen-plus',
@@ -171,7 +187,17 @@ const PROVIDER_PRESETS = [
     model: 'glm-4-flash',
   },
   {
-    providerName: '本地转发 / Ollama',
+    providerName: 'OpenRouter 聚合中转',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    model: 'google/gemini-2.5-flash',
+  },
+  {
+    providerName: '硅基流动 (SiliconFlow)',
+    baseUrl: 'https://api.siliconflow.cn/v1',
+    model: 'deepseek-ai/DeepSeek-V3',
+  },
+  {
+    providerName: 'Ollama / 本地转发',
     baseUrl: 'http://localhost:11434/v1',
     model: 'qwen2.5:7b',
   },
@@ -347,6 +373,10 @@ export function SettingsView({ requestedSection }: SettingsViewProps = {}) {
   );
   const [openingDataDir, setOpeningDataDir] = useState(false);
   const [savingSnapshot, setSavingSnapshot] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateStatusMessage, setUpdateStatusMessage] = useState<string | null>(
+    null,
+  );
 
   useEffect(() => {
     if (!isDesktopApp) {
@@ -761,6 +791,33 @@ export function SettingsView({ requestedSection }: SettingsViewProps = {}) {
       }
     } finally {
       setSavingSnapshot(false);
+    }
+  };
+
+  const handleCheckUpdates = async () => {
+    setCheckingUpdate(true);
+    setUpdateStatusMessage(null);
+    try {
+      const res = await checkForAppUpdate();
+      if (!res.ok) {
+        setUpdateStatusMessage(res.error);
+        toast.warning(res.error);
+        return;
+      }
+      if (res.info.hasUpdate) {
+        setUpdateStatusMessage(`发现新版本 v${res.info.latestVersion}`);
+        window.dispatchEvent(
+          new CustomEvent('smart-schedule:open-update-modal', {
+            detail: res.info,
+          }),
+        );
+      } else {
+        const msg = `当前已是最新版本 v${res.info.currentVersion}`;
+        setUpdateStatusMessage(msg);
+        toast.success(msg);
+      }
+    } finally {
+      setCheckingUpdate(false);
     }
   };
 
@@ -1763,6 +1820,10 @@ export function SettingsView({ requestedSection }: SettingsViewProps = {}) {
                 </div>
               )}
 
+              <p className="text-[11px] leading-relaxed lg-text-muted">
+                各模型名称与品牌图标版权归对应厂商所有，仅用于标识用户自行配置的兼容接口。
+              </p>
+
               {/* Outbound Fields Preview Table (FR-606, AC-11) */}
               <div className="space-y-2">
                 <div className="flex items-center gap-1.5 text-xs font-semibold lg-text-primary">
@@ -1984,6 +2045,15 @@ export function SettingsView({ requestedSection }: SettingsViewProps = {}) {
                     <GlassButton
                       variant="secondary"
                       size="sm"
+                      icon={<RefreshCw className="h-4 w-4" />}
+                      loading={checkingUpdate}
+                      onClick={() => void handleCheckUpdates()}
+                    >
+                      检查更新
+                    </GlassButton>
+                    <GlassButton
+                      variant="secondary"
+                      size="sm"
                       icon={<FolderOpen className="h-4 w-4" />}
                       loading={openingDataDir}
                       onClick={() => void handleOpenDataDir()}
@@ -1999,6 +2069,47 @@ export function SettingsView({ requestedSection }: SettingsViewProps = {}) {
                     >
                       保存本地备份快照
                     </GlassButton>
+                  </div>
+
+                  <div className="lg-tile flex flex-wrap items-center justify-between gap-3 rounded-2xl px-3.5 py-2.5">
+                    <div className="space-y-0.5">
+                      <div className="text-xs font-semibold lg-text-primary">
+                        启动时静默检查更新
+                      </div>
+                      <div className="text-[11px] lg-text-muted">
+                        {updateStatusMessage
+                          ? updateStatusMessage
+                          : desktopInfo?.platform === 'android'
+                            ? '发现新版时提示下载固定签名 APK 覆盖升级'
+                            : '桌面端支持 Ed25519 验签后一键下载并自动安装重启'}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2.5">
+                      {uiPreferences.skippedUpdateVersion && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setUiPreferences({ skippedUpdateVersion: null });
+                            toast.info('已恢复所有版本的更新提醒');
+                          }}
+                          className="cursor-pointer rounded-full border border-black/10 px-2.5 py-1 text-[11px] lg-text-secondary hover:bg-black/[0.04] dark:border-white/15 dark:hover:bg-white/[0.08]"
+                        >
+                          已跳过 v{uiPreferences.skippedUpdateVersion} · 重置
+                        </button>
+                      )}
+                      <GlassSwitch
+                        checked={uiPreferences.autoCheckUpdates !== false}
+                        onChange={(checked) => {
+                          setUiPreferences({ autoCheckUpdates: checked });
+                          toast.info(
+                            checked
+                              ? '已开启启动时自动检查更新'
+                              : '已关闭启动时自动检查更新（仍可随时手动检查）',
+                          );
+                        }}
+                        aria-label="启动时静默检查更新"
+                      />
+                    </div>
                   </div>
                 </div>
               ) : (

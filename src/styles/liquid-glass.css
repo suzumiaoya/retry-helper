@@ -1286,43 +1286,55 @@
     -webkit-backdrop-filter: none;
     border-radius: 9px;
     border: 1px solid var(--lg-card-border);
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+    box-shadow:
+      0 2px 6px -1px rgba(15, 23, 42, 0.08),
+      0 1px 2px rgba(15, 23, 42, 0.04);
     transition: transform 120ms ease, opacity 120ms ease, box-shadow 120ms ease;
     overflow: hidden;
     user-select: none;
   }
 
   [data-theme="dark"] .lg-block {
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+    box-shadow:
+      0 2px 8px -1px rgba(0, 0, 0, 0.44),
+      0 1px 2px rgba(0, 0, 0, 0.28);
   }
 
   .lg-block:hover {
-    box-shadow: 0 4px 12px -2px rgba(0, 0, 0, 0.12);
+    box-shadow: 0 6px 14px -3px rgba(15, 23, 42, 0.14);
   }
 
-  /* Fixed timetable course slot — refined Apple Calendar tint derived from --course-color */
+  [data-theme="dark"] .lg-block:hover {
+    box-shadow: 0 6px 16px -3px rgba(0, 0, 0, 0.58);
+  }
+
+  [data-style="high-contrast"] .lg-block {
+    box-shadow: none;
+  }
+
+  /* Fixed timetable course slot — calm grounded tinted wash (clearly immutable class) */
   .lg-course-block {
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
-    background-color: color-mix(in srgb, var(--course-color, #007aff) 13%, #ffffff);
+    background-color: color-mix(in srgb, var(--course-color, #007aff) 14%, #ffffff);
     border: 1px solid color-mix(in srgb, var(--course-color, #007aff) 24%, transparent);
     border-left: 3.5px solid var(--course-color, #007aff);
     border-radius: 9px;
     color: var(--lg-course-text);
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.035);
+    box-shadow: none;
     transition: background-color 120ms ease, box-shadow 120ms ease;
   }
 
   .lg-course-block:hover {
-    background-color: color-mix(in srgb, var(--course-color, #007aff) 18%, #ffffff);
-    box-shadow: 0 3px 10px -2px rgba(0, 0, 0, 0.10);
+    background-color: color-mix(in srgb, var(--course-color, #007aff) 19%, #ffffff);
+    box-shadow: 0 2px 8px -2px rgba(0, 0, 0, 0.08);
   }
 
   [data-theme="dark"] .lg-course-block {
     background-color: color-mix(in srgb, var(--course-color, #0a84ff) 23%, #1c1c1e);
     border-color: color-mix(in srgb, var(--course-color, #0a84ff) 38%, transparent);
     border-left-color: var(--course-color, #0a84ff);
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.30);
+    box-shadow: none;
   }
 
   [data-theme="dark"] .lg-course-block:hover {
@@ -1353,6 +1365,48 @@
     box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
   }
 
+  /* High-salience coral/rose exam fixed event (consistent with mobile Agenda) */
+  .lg-fixed-block-exam {
+    background-color: #fff1f2;
+    border: 1px solid rgba(244, 63, 94, 0.36);
+    border-left: 4px solid #ff3b30;
+    color: #881337;
+    box-shadow: 0 2px 8px -2px rgba(244, 63, 94, 0.18);
+  }
+
+  .lg-fixed-block-exam:hover {
+    background-color: #ffe4e6;
+    box-shadow: 0 4px 12px -2px rgba(244, 63, 94, 0.24);
+  }
+
+  [data-theme="dark"] .lg-fixed-block-exam {
+    background-color: #3a151d;
+    border-color: rgba(251, 113, 133, 0.48);
+    border-left-color: #ff453a;
+    color: #ffe4e6;
+    box-shadow: 0 2px 10px -2px rgba(0, 0, 0, 0.45);
+  }
+
+  [data-theme="dark"] .lg-fixed-block-exam:hover {
+    background-color: #4a1a24;
+  }
+
+  [data-style="high-contrast"] .lg-fixed-block-exam {
+    background-color: #ffe0e3;
+    border: 1.5px solid #b31910;
+    border-left: 4.5px solid #b31910;
+    color: #5c0a05;
+    box-shadow: none;
+  }
+
+  [data-theme="dark"][data-style="high-contrast"] .lg-fixed-block-exam {
+    background-color: #5c1015;
+    border: 1.5px solid #ff8a82;
+    border-left: 4.5px solid #ff453a;
+    color: #ffffff;
+    box-shadow: none;
+  }
+
   /* Unavailable window background hatch */
   .lg-unavailable-slot {
     background: var(--lg-unavailable-bg);
@@ -1370,35 +1424,28 @@
     color: var(--lg-block-draft-text);
   }
 
-  /* 2. confirmed — clean Apple Calendar tinted block derived from course accent */
+  /* 2. confirmed — elevated crisp interactive study card (distinct from flat course washes) */
   .lg-block-confirmed {
-    background-color: color-mix(
-      in srgb,
-      var(--block-accent, var(--lg-block-confirmed-edge)) 12%,
-      #ffffff
-    );
+    background-color: rgba(255, 255, 255, 0.92);
     border: 1px solid
       color-mix(
         in srgb,
-        var(--block-accent, var(--lg-block-confirmed-edge)) 26%,
-        transparent
+        var(--block-accent, var(--lg-block-confirmed-edge)) 30%,
+        rgba(15, 23, 42, 0.12)
       );
-    border-left: 3.5px solid var(--block-accent, var(--lg-block-confirmed-edge));
+    border-left: 4px solid var(--block-accent, var(--lg-block-confirmed-edge));
     color: var(--lg-block-confirmed-text);
   }
 
   [data-theme="dark"] .lg-block-confirmed {
-    background-color: color-mix(
-      in srgb,
-      var(--block-accent, var(--lg-block-confirmed-edge)) 22%,
-      #1c1c1e
-    );
+    background-color: rgba(36, 38, 44, 0.92);
     border-color: color-mix(
       in srgb,
-      var(--block-accent, var(--lg-block-confirmed-edge)) 40%,
-      transparent
+      var(--block-accent, var(--lg-block-confirmed-edge)) 42%,
+      rgba(255, 255, 255, 0.14)
     );
     border-left-color: var(--block-accent, var(--lg-block-confirmed-edge));
+    color: var(--lg-block-confirmed-text);
   }
 
   [data-style="high-contrast"] .lg-block-confirmed {
@@ -1407,8 +1454,39 @@
     border-left: 4px solid var(--block-accent, var(--lg-block-confirmed-edge));
   }
 
-  /* 3. locked — Apple indigo solid accent */
+  /* 3. locked — elevated crisp interactive card with vibrant indigo accent */
   .lg-block-locked {
+    background-color: color-mix(
+      in srgb,
+      var(--lg-block-locked-edge) 7%,
+      rgba(255, 255, 255, 0.92)
+    );
+    border: 1.5px solid
+      color-mix(
+        in srgb,
+        var(--lg-block-locked-edge) 42%,
+        rgba(15, 23, 42, 0.10)
+      );
+    border-left: 4.5px solid var(--lg-block-locked-edge);
+    color: var(--lg-block-locked-text);
+  }
+
+  [data-theme="dark"] .lg-block-locked {
+    background-color: color-mix(
+      in srgb,
+      var(--lg-block-locked-edge) 16%,
+      rgba(36, 38, 44, 0.92)
+    );
+    border-color: color-mix(
+      in srgb,
+      var(--lg-block-locked-edge) 54%,
+      rgba(255, 255, 255, 0.14)
+    );
+    border-left-color: var(--lg-block-locked-edge);
+    color: var(--lg-block-locked-text);
+  }
+
+  [data-style="high-contrast"] .lg-block-locked {
     background: var(--lg-block-locked-bg);
     border: 1.5px solid var(--lg-block-locked-border);
     border-left: 4px solid var(--lg-block-locked-edge);
@@ -1874,9 +1952,22 @@
       0 0 0 0.75px rgba(255, 255, 255, 0.08);
   }
 
-  .lg-mobile-ai-fab {
-    right: max(16px, env(safe-area-inset-right, 0px));
-    bottom: calc(86px + env(safe-area-inset-bottom, 0px));
+  /* AI Copilot Thinking Shimmer & Ambient Rim Glow */
+  .lg-ai-shimmer {
+    background-size: 220% 100%;
+    animation: lg-ai-shimmer 2s linear infinite;
+  }
+
+  .lg-ai-rim-glow {
+    background-size: 200% 100%;
+    animation: lg-ai-rim-glow 2.6s ease-in-out infinite;
+    box-shadow: 0 0 14px -2px color-mix(in srgb, var(--lg-ai-accent, var(--lg-accent)) 45%, transparent);
+  }
+
+  [data-style="high-contrast"] .lg-ai-shimmer,
+  [data-style="high-contrast"] .lg-ai-rim-glow {
+    animation: none;
+    box-shadow: none;
   }
 
   @media (max-width: 767px) {
@@ -1900,6 +1991,27 @@
     border: 1.5px solid var(--lg-glass-border) !important;
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
+  }
+}
+
+@keyframes lg-ai-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+@keyframes lg-ai-rim-glow {
+  0%,
+  100% {
+    background-position: 0% 50%;
+    opacity: 0.72;
+  }
+  50% {
+    background-position: 100% 50%;
+    opacity: 1;
   }
 }
 
@@ -2023,6 +2135,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .lg-ai-shimmer,
+  .lg-ai-rim-glow,
   .lg-animate-fade,
   .lg-animate-scale,
   .lg-animate-popover,

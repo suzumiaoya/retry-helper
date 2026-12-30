@@ -77,6 +77,12 @@ const TIME_PREF_LABEL: Record<TimePreference, string> = {
   night: '仅晚间',
 };
 
+const PRIORITY_DOT_CLASS: Record<TaskPriority, string> = {
+  high: 'bg-[#FF3B30] dark:bg-[#FF453A]',
+  medium: 'bg-[#FF9500] dark:bg-[#FF9F0A]',
+  low: 'bg-slate-400 dark:bg-slate-500',
+};
+
 const ERROR_STEP_CN: Record<string, string> = {
   config_check: '未配置模型接口',
   missing_api_key: '未配置模型接口',
@@ -879,8 +885,8 @@ export function TaskPanel({
           })}
         </div>
 
-        {courses.length > 0 && (
-          <div className={compact ? 'w-full' : 'w-full sm:w-64'}>
+        {compact && courses.length > 0 && (
+          <div className="w-full">
             <select
               aria-label="按课程筛选任务"
               value={selectedCourseId}
@@ -901,15 +907,39 @@ export function TaskPanel({
         )}
       </div>
 
-      {/* Full-View Tidy 1-Row Course Workload Summary Strip (FR-206) — never shown as cramped pills in drawer */}
+      {/* Full-View Tidy 1-Row Course Workload Filter Strip (FR-206) — replaces redundant <select> */}
       {!compact && courseSummaries.length > 0 && (
         <div className="lg-no-scrollbar flex items-center gap-2 overflow-x-auto pb-1">
+          <button
+            type="button"
+            onClick={() => setSelectedCourseId('')}
+            className={`lg-tile flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3 py-1.5 text-xs transition-all ${
+              selectedCourseId === ''
+                ? 'ring-2 ring-blue-500/60 font-semibold lg-text-primary'
+                : 'lg-text-secondary hover:opacity-100 opacity-90'
+            }`}
+          >
+            <span>全部课程</span>
+            <span className="text-[11px] tabular-nums lg-text-muted">
+              {courses.length}
+            </span>
+          </button>
           {courseSummaries.map(({ course, summary }) => {
             const selected = selectedCourseId === course.id;
+            const pillWorkloadLabel =
+              summary.unscheduledMinutes > 0
+                ? `待排 ${formatHoursCompact(summary.unscheduledMinutes)}`
+                : summary.scheduledIncompleteMinutes > 0
+                  ? `已排 ${formatHoursCompact(summary.scheduledIncompleteMinutes)}`
+                  : summary.completedMinutes > 0
+                    ? `已完 ${formatHoursCompact(summary.completedMinutes)}`
+                    : '待排 0h';
+            const fullBreakdownTooltip = `${course.name} · 待排 ${formatHoursCompact(summary.unscheduledMinutes)} · 已排 ${formatHoursCompact(summary.scheduledIncompleteMinutes)} · 已完 ${formatHoursCompact(summary.completedMinutes)}`;
             return (
               <button
                 key={course.id}
                 type="button"
+                title={fullBreakdownTooltip}
                 onClick={() => setSelectedCourseId(selected ? '' : course.id)}
                 className={`lg-tile flex shrink-0 cursor-pointer items-center gap-2 rounded-full px-3 py-1.5 text-xs transition-all ${
                   selected
@@ -923,9 +953,7 @@ export function TaskPanel({
                 />
                 <span>{course.name}</span>
                 <span className="text-[11px] tabular-nums lg-text-muted">
-                  {formatHoursCompact(summary.unscheduledMinutes)} /{' '}
-                  {formatHoursCompact(summary.scheduledIncompleteMinutes)} /{' '}
-                  {formatHoursCompact(summary.completedMinutes)}
+                  {pillWorkloadLabel}
                 </span>
               </button>
             );
@@ -1002,9 +1030,12 @@ export function TaskPanel({
             const course = task.courseId
               ? courseMap.get(task.courseId)
               : undefined;
+            const isCompleted = task.status === 'completed';
             const statusMeta = TASK_STATUS_LABEL[task.status];
             const prioMeta = TASK_PRIORITY_META[task.priority];
-            const deadlineInfo = formatDeadlineInfo(task.deadline);
+            const deadlineInfo = isCompleted
+              ? null
+              : formatDeadlineInfo(task.deadline);
             const parentTask = task.parentTaskId
               ? tasks.find((t) => t.id === task.parentTaskId)
               : undefined;
@@ -1014,7 +1045,7 @@ export function TaskPanel({
             const canSplit =
               task.splittable &&
               task.estimatedMinutes > 60 &&
-              task.status !== 'completed' &&
+              !isCompleted &&
               task.status !== 'abandoned';
 
             return (
@@ -1034,9 +1065,7 @@ export function TaskPanel({
                     <div className="min-w-0 flex-1">
                       <div
                         className={`text-sm leading-snug font-semibold lg-text-primary ${
-                          task.status === 'completed'
-                            ? 'line-through opacity-65'
-                            : ''
+                          isCompleted ? 'line-through opacity-65' : ''
                         }`}
                       >
                         {task.title}
@@ -1045,9 +1074,15 @@ export function TaskPanel({
                         <GlassBadge variant={statusMeta.variant} size="sm" dot>
                           {statusMeta.label}
                         </GlassBadge>
-                        <GlassBadge variant={prioMeta.badgeVariant} size="sm">
-                          {prioMeta.label}
-                        </GlassBadge>
+                        {!isCompleted && task.status !== 'abandoned' && (
+                          <span className="inline-flex items-center gap-1 px-1 text-[11px] font-medium lg-text-muted">
+                            <span
+                              className={`h-1.5 w-1.5 shrink-0 rounded-full ${PRIORITY_DOT_CLASS[task.priority]}`}
+                              aria-hidden="true"
+                            />
+                            <span>{prioMeta.label}</span>
+                          </span>
+                        )}
                         {course && (
                           <span className="text-[11px] font-medium lg-text-muted">
                             {course.name}
@@ -1103,29 +1138,37 @@ export function TaskPanel({
                   </div>
                 </div>
 
-                {/* Row 2: Duration + Deadline + Preference */}
+                {/* Row 2: Duration + Deadline / Completion Metadata + Preference */}
                 <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 pl-5 text-[11px] lg-text-muted">
                   <span className="inline-flex items-center gap-1 tabular-nums">
                     <Clock className="h-3 w-3" />
                     {formatHoursCompact(task.estimatedMinutes)}（
                     {task.estimatedMinutes}m）
-                    {task.status === 'completed' && task.actualMinutes != null
-                      ? ` · 实耗 ${task.actualMinutes}m`
-                      : ''}
                   </span>
-                  <span
-                    className={`inline-flex items-center gap-1 tabular-nums ${
-                      deadlineInfo.overdue
-                        ? 'font-semibold text-rose-600 dark:text-rose-400'
-                        : deadlineInfo.urgent
-                          ? 'font-medium text-amber-700 dark:text-amber-300'
-                          : ''
-                    }`}
-                  >
-                    <CalendarClock className="h-3 w-3" />
-                    {deadlineInfo.text}
-                  </span>
-                  {task.timePreference !== 'any' && (
+                  {isCompleted ? (
+                    <span className="inline-flex items-center gap-1 tabular-nums lg-text-muted">
+                      <CheckCircle2 className="h-3 w-3 text-emerald-600/75 dark:text-emerald-400/75" />
+                      {task.actualMinutes != null
+                        ? `已完成 · 实耗 ${task.actualMinutes}m`
+                        : '已完成'}
+                    </span>
+                  ) : (
+                    deadlineInfo && (
+                      <span
+                        className={`inline-flex items-center gap-1 tabular-nums ${
+                          deadlineInfo.overdue
+                            ? 'font-semibold text-rose-600 dark:text-rose-400'
+                            : deadlineInfo.urgent
+                              ? 'font-medium text-amber-700 dark:text-amber-300'
+                              : ''
+                        }`}
+                      >
+                        <CalendarClock className="h-3 w-3" />
+                        {deadlineInfo.text}
+                      </span>
+                    )
+                  )}
+                  {!isCompleted && task.timePreference !== 'any' && (
                     <span>{TIME_PREF_LABEL[task.timePreference]}</span>
                   )}
                 </div>

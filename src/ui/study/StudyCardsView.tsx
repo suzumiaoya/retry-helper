@@ -213,7 +213,7 @@ export function StudyCardsView({
     [courseReports, configCourseId],
   );
 
-  // Semester Study Overview KPI metrics
+  // Semester Study Overview KPI metrics (excludes disabled unconfigured courses from remaining demand)
   const overviewKpi = useMemo(() => {
     let totalInvested = 0;
     let totalRemaining = 0;
@@ -222,9 +222,13 @@ export function StudyCardsView({
     let examCourses = 0;
     let nearestExam: { courseName: string; days: number } | null = null;
 
-    for (const { course, report } of courseReports) {
+    for (const { course, profile, report } of courseReports) {
+      const isUnconfigured =
+        !profile.enabled && report.investedMinutes === 0 && !profile.examDate;
       totalInvested += report.investedMinutes;
-      totalRemaining += report.remainingMinutes;
+      if (!isUnconfigured) {
+        totalRemaining += report.remainingMinutes;
+      }
       if (report.examDate) {
         examCourses += 1;
         if (report.gapMinutes > 0) {
@@ -340,7 +344,11 @@ export function StudyCardsView({
   const renderRiskBadge = (
     report: (typeof courseReports)[number]['report'],
     compact = false,
+    isUnconfigured = false,
   ) => {
+    if (isUnconfigured) {
+      return <GlassBadge variant="default">未开启规划</GlassBadge>;
+    }
     const hasGap = Boolean(report.examDate && report.gapMinutes > 0);
     if (hasGap) {
       const examText =
@@ -550,19 +558,30 @@ export function StudyCardsView({
             aria-label="课程学习进度列表"
             className="flex flex-col gap-2 md:hidden"
           >
-            {courseReports.map(({ course, report }) => {
-              const masteryMinutes =
-                report.targetMinutes * report.familiarityCoeff;
+            {courseReports.map(({ course, profile, report }) => {
+              const isUnconfigured =
+                !profile.enabled &&
+                report.investedMinutes === 0 &&
+                !profile.examDate;
+              const startEarlierIneffective =
+                report.daysUntilExam !== null &&
+                report.daysUntilExam <= profile.weeksBeforeExam * 7;
+              const masteryMinutes = isUnconfigured
+                ? 0
+                : report.targetMinutes * report.familiarityCoeff;
               const totalTarget = Math.max(report.targetMinutes, 1);
-              const masteryPct = Math.min(
-                100,
-                Math.round((masteryMinutes / totalTarget) * 100),
-              );
-              const investedPct = Math.min(
-                Math.max(0, 100 - masteryPct),
-                Math.round((report.investedMinutes / totalTarget) * 100),
-              );
-              const totalProgressPct = Math.min(100, masteryPct + investedPct);
+              const masteryPct = isUnconfigured
+                ? 0
+                : Math.min(100, Math.round((masteryMinutes / totalTarget) * 100));
+              const investedPct = isUnconfigured
+                ? 0
+                : Math.min(
+                    Math.max(0, 100 - masteryPct),
+                    Math.round((report.investedMinutes / totalTarget) * 100),
+                  );
+              const totalProgressPct = isUnconfigured
+                ? 0
+                : Math.min(100, masteryPct + investedPct);
               const hasGap = Boolean(report.examDate && report.gapMinutes > 0);
               const expanded = expandedMobileIds.includes(course.id);
 
@@ -593,7 +612,7 @@ export function StudyCardsView({
                       </div>
 
                       <div className="flex shrink-0 items-center gap-1.5">
-                        {renderRiskBadge(report, true)}
+                        {renderRiskBadge(report, true, isUnconfigured)}
                         <ChevronDown
                           className={`h-4 w-4 lg-text-muted transition-transform duration-200 ${
                             expanded ? 'rotate-180' : ''
@@ -604,7 +623,9 @@ export function StudyCardsView({
 
                     <div className="flex items-center gap-2.5">
                       <span className="shrink-0 text-[11.5px] font-semibold tabular-nums lg-text-secondary">
-                        剩 {formatHours(report.remainingMinutes)}h
+                        {isUnconfigured
+                          ? '待配置'
+                          : `剩 ${formatHours(report.remainingMinutes)}h`}
                       </span>
                       <div className="flex h-2 flex-1 overflow-hidden rounded-full bg-slate-900/10 p-[1px] dark:bg-white/10">
                         {masteryPct > 0 && (
@@ -638,7 +659,7 @@ export function StudyCardsView({
                         )}
                       </div>
                       <span className="w-8 shrink-0 text-right text-[11px] font-semibold tabular-nums lg-text-muted">
-                        {totalProgressPct}%
+                        {isUnconfigured ? '0%' : `${totalProgressPct}%`}
                       </span>
                     </div>
                   </button>
@@ -655,8 +676,16 @@ export function StudyCardsView({
                         </div>
                         <div className="lg-tile rounded-xl px-2.5 py-2">
                           <div className="text-[10.5px] lg-text-muted">剩余需求</div>
-                          <div className="mt-0.5 text-sm font-bold tabular-nums text-indigo-600 dark:text-indigo-400">
-                            {formatHours(report.remainingMinutes)}h
+                          <div
+                            className={`mt-0.5 text-sm font-bold tabular-nums ${
+                              isUnconfigured
+                                ? 'lg-text-muted'
+                                : 'text-indigo-600 dark:text-indigo-400'
+                            }`}
+                          >
+                            {isUnconfigured
+                              ? '—'
+                              : `${formatHours(report.remainingMinutes)}h`}
                           </div>
                         </div>
                         <div className="lg-tile rounded-xl px-2.5 py-2">
@@ -699,13 +728,23 @@ export function StudyCardsView({
                             >
                               目标-4h
                             </GlassButton>
-                            <GlassButton
-                              size="xs"
-                              variant="secondary"
-                              onClick={() => handleRemediateStartEarlier(course)}
+                            <span
+                              className="inline-flex"
+                              title={
+                                startEarlierIneffective
+                                  ? '距考不足当前复习周期，建议优先提高每日上限或削减目标'
+                                  : '将考前复习启动窗口提前 2 周'
+                              }
                             >
-                              提前2周
-                            </GlassButton>
+                              <GlassButton
+                                size="xs"
+                                variant="secondary"
+                                disabled={startEarlierIneffective}
+                                onClick={() => handleRemediateStartEarlier(course)}
+                              >
+                                提前2周
+                              </GlassButton>
+                            </span>
                           </div>
                         </div>
                       ) : report.examDate ? (
@@ -715,6 +754,10 @@ export function StudyCardsView({
                             考前可用 {formatHours(report.availableMinutes)}h，预计可覆盖剩余需求
                           </span>
                         </div>
+                      ) : isUnconfigured ? (
+                        <div className="text-xs lg-text-muted">
+                          点击配置目标与考试日期，开启考前缺口预警与自动规划
+                        </div>
                       ) : (
                         <div className="text-xs lg-text-muted">
                           目标 {formatHours(report.targetMinutes)}h · 已排{' '}
@@ -723,22 +766,45 @@ export function StudyCardsView({
                       )}
 
                       <div className="flex items-center justify-between gap-2 pt-0.5">
-                        <GlassButton
-                          variant="ghost"
-                          size="sm"
-                          icon={<Settings2 className="h-3.5 w-3.5" />}
-                          onClick={() => setConfigCourseId(course.id)}
-                        >
-                          配置
-                        </GlassButton>
-                        <GlassButton
-                          variant="primary"
-                          size="sm"
-                          icon={<Sparkles className="h-3.5 w-3.5" />}
-                          onClick={() => handleOpenGeneratePlan(course)}
-                        >
-                          生成复习计划
-                        </GlassButton>
+                        {report.examDate ? (
+                          <>
+                            <GlassButton
+                              variant="ghost"
+                              size="sm"
+                              icon={<Settings2 className="h-3.5 w-3.5" />}
+                              onClick={() => setConfigCourseId(course.id)}
+                            >
+                              配置
+                            </GlassButton>
+                            <GlassButton
+                              variant="primary"
+                              size="sm"
+                              icon={<Sparkles className="h-3.5 w-3.5" />}
+                              onClick={() => handleOpenGeneratePlan(course)}
+                            >
+                              生成复习计划
+                            </GlassButton>
+                          </>
+                        ) : (
+                          <>
+                            <GlassButton
+                              variant="ghost"
+                              size="sm"
+                              icon={<Sparkles className="h-3.5 w-3.5" />}
+                              onClick={() => handleOpenGeneratePlan(course)}
+                            >
+                              生成复习计划
+                            </GlassButton>
+                            <GlassButton
+                              variant="secondary"
+                              size="sm"
+                              icon={<Settings2 className="h-3.5 w-3.5" />}
+                              onClick={() => setConfigCourseId(course.id)}
+                            >
+                              开始配置
+                            </GlassButton>
+                          </>
+                        )}
                       </div>
                     </div>
                   )}
@@ -750,18 +816,29 @@ export function StudyCardsView({
           {/* Desktop (>= 768px): xl:grid-cols-3 Three-Tier Hierarchy Cards */}
           <div className="hidden gap-4 md:grid md:grid-cols-2 xl:grid-cols-3">
             {courseReports.map(({ course, profile, report }) => {
-              const masteryMinutes =
-                report.targetMinutes * report.familiarityCoeff;
+              const isUnconfigured =
+                !profile.enabled &&
+                report.investedMinutes === 0 &&
+                !profile.examDate;
+              const startEarlierIneffective =
+                report.daysUntilExam !== null &&
+                report.daysUntilExam <= profile.weeksBeforeExam * 7;
+              const masteryMinutes = isUnconfigured
+                ? 0
+                : report.targetMinutes * report.familiarityCoeff;
               const totalTarget = Math.max(report.targetMinutes, 1);
-              const masteryPct = Math.min(
-                100,
-                Math.round((masteryMinutes / totalTarget) * 100),
-              );
-              const investedPct = Math.min(
-                Math.max(0, 100 - masteryPct),
-                Math.round((report.investedMinutes / totalTarget) * 100),
-              );
-              const totalProgressPct = Math.min(100, masteryPct + investedPct);
+              const masteryPct = isUnconfigured
+                ? 0
+                : Math.min(100, Math.round((masteryMinutes / totalTarget) * 100));
+              const investedPct = isUnconfigured
+                ? 0
+                : Math.min(
+                    Math.max(0, 100 - masteryPct),
+                    Math.round((report.investedMinutes / totalTarget) * 100),
+                  );
+              const totalProgressPct = isUnconfigured
+                ? 0
+                : Math.min(100, masteryPct + investedPct);
               const hasGap = Boolean(report.examDate && report.gapMinutes > 0);
 
               return (
@@ -785,13 +862,21 @@ export function StudyCardsView({
                             {course.name}
                           </h2>
                           <div className="mt-0.5 flex items-center gap-1.5 text-[11px] lg-text-muted">
-                            <span>目标 {formatHours(report.targetMinutes)}h</span>
-                            <span>·</span>
-                            <span>已排 {report.scheduledStudyBlocksCount} 块</span>
-                            {!profile.enabled && (
+                            {isUnconfigured ? (
+                              <span>
+                                未开启规划 · 建议目标 {formatHours(report.targetMinutes)}h
+                              </span>
+                            ) : (
                               <>
+                                <span>目标 {formatHours(report.targetMinutes)}h</span>
                                 <span>·</span>
-                                <span>未启用</span>
+                                <span>已排 {report.scheduledStudyBlocksCount} 块</span>
+                                {!profile.enabled && (
+                                  <>
+                                    <span>·</span>
+                                    <span>未启用</span>
+                                  </>
+                                )}
                               </>
                             )}
                           </div>
@@ -799,7 +884,7 @@ export function StudyCardsView({
                       </div>
 
                       <div className="shrink-0">
-                        {renderRiskBadge(report)}
+                        {renderRiskBadge(report, false, isUnconfigured)}
                       </div>
                     </div>
 
@@ -810,14 +895,20 @@ export function StudyCardsView({
                           <div className="text-[11px] font-medium lg-text-muted">
                             剩余学习需求
                           </div>
-                          <div className="mt-0.5 flex items-baseline gap-1">
-                            <span className="text-2xl font-bold tracking-tight tabular-nums text-indigo-600 dark:text-indigo-400">
-                              {formatHours(report.remainingMinutes)}
-                            </span>
-                            <span className="text-xs font-medium lg-text-muted">
-                              h
-                            </span>
-                          </div>
+                          {isUnconfigured ? (
+                            <div className="mt-1 text-base font-semibold tracking-tight lg-text-muted">
+                              未开启规划
+                            </div>
+                          ) : (
+                            <div className="mt-0.5 flex items-baseline gap-1">
+                              <span className="text-2xl font-bold tracking-tight tabular-nums text-indigo-600 dark:text-indigo-400">
+                                {formatHours(report.remainingMinutes)}
+                              </span>
+                              <span className="text-xs font-medium lg-text-muted">
+                                h
+                              </span>
+                            </div>
+                          )}
                         </div>
 
                         <div className="text-right tabular-nums">
@@ -827,8 +918,14 @@ export function StudyCardsView({
                               {formatHours(report.investedMinutes)}h
                             </span>
                           </div>
-                          <div className="mt-0.5 text-xs font-semibold lg-text-primary">
-                            覆盖进度 {totalProgressPct}%
+                          <div
+                            className={`mt-0.5 text-xs font-semibold ${
+                              isUnconfigured ? 'lg-text-muted' : 'lg-text-primary'
+                            }`}
+                          >
+                            {isUnconfigured
+                              ? '覆盖进度 0%'
+                              : `覆盖进度 ${totalProgressPct}%`}
                           </div>
                         </div>
                       </div>
@@ -899,13 +996,23 @@ export function StudyCardsView({
                           >
                             目标-4h
                           </GlassButton>
-                          <GlassButton
-                            size="xs"
-                            variant="secondary"
-                            onClick={() => handleRemediateStartEarlier(course)}
+                          <span
+                            className="inline-flex"
+                            title={
+                              startEarlierIneffective
+                                ? '距考不足当前复习周期，建议优先提高每日上限或削减目标'
+                                : '将考前复习启动窗口提前 2 周'
+                            }
                           >
-                            提前2周
-                          </GlassButton>
+                            <GlassButton
+                              size="xs"
+                              variant="secondary"
+                              disabled={startEarlierIneffective}
+                              onClick={() => handleRemediateStartEarlier(course)}
+                            >
+                              提前2周
+                            </GlassButton>
+                          </span>
                         </div>
                       </div>
                     ) : report.examDate ? (
@@ -916,6 +1023,10 @@ export function StudyCardsView({
                           熟悉度折抵 {Math.round(report.familiarityCoeff * 100)}%
                         </span>
                       </div>
+                    ) : isUnconfigured ? (
+                      <div className="truncate text-xs lg-text-muted">
+                        点击配置目标与考试日期，开启考前缺口预警与自动规划
+                      </div>
                     ) : (
                       <div className="truncate text-xs lg-text-muted">
                         熟悉度折抵 {Math.round(report.familiarityCoeff * 100)}% ·
@@ -924,24 +1035,47 @@ export function StudyCardsView({
                     )}
                   </div>
 
-                  {/* Calm Card Footer: Primary CTA + Subtle Config Button */}
+                  {/* Calm Card Footer: Vibrant Primary CTA strictly for active/at-risk courses */}
                   <div className="lg-divider flex items-center justify-between gap-2 border-t pt-3">
-                    <GlassButton
-                      variant="ghost"
-                      size="sm"
-                      icon={<Settings2 className="h-3.5 w-3.5" />}
-                      onClick={() => setConfigCourseId(course.id)}
-                    >
-                      配置
-                    </GlassButton>
-                    <GlassButton
-                      variant="primary"
-                      size="sm"
-                      icon={<Sparkles className="h-3.5 w-3.5" />}
-                      onClick={() => handleOpenGeneratePlan(course)}
-                    >
-                      生成复习计划
-                    </GlassButton>
+                    {report.examDate ? (
+                      <>
+                        <GlassButton
+                          variant="ghost"
+                          size="sm"
+                          icon={<Settings2 className="h-3.5 w-3.5" />}
+                          onClick={() => setConfigCourseId(course.id)}
+                        >
+                          配置
+                        </GlassButton>
+                        <GlassButton
+                          variant="primary"
+                          size="sm"
+                          icon={<Sparkles className="h-3.5 w-3.5" />}
+                          onClick={() => handleOpenGeneratePlan(course)}
+                        >
+                          生成复习计划
+                        </GlassButton>
+                      </>
+                    ) : (
+                      <>
+                        <GlassButton
+                          variant="ghost"
+                          size="sm"
+                          icon={<Sparkles className="h-3.5 w-3.5" />}
+                          onClick={() => handleOpenGeneratePlan(course)}
+                        >
+                          生成复习计划
+                        </GlassButton>
+                        <GlassButton
+                          variant="secondary"
+                          size="sm"
+                          icon={<Settings2 className="h-3.5 w-3.5" />}
+                          onClick={() => setConfigCourseId(course.id)}
+                        >
+                          开始配置
+                        </GlassButton>
+                      </>
+                    )}
                   </div>
                 </GlassCard>
               );
@@ -999,6 +1133,9 @@ export function StudyCardsView({
           const { course, profile, suggestedMinutes, report } = activeConfigItem;
           const targetHours = Math.round((profile.targetMinutes / 60) * 10) / 10;
           const suggestedHours = Math.round((suggestedMinutes / 60) * 10) / 10;
+          const startEarlierIneffective =
+            report.daysUntilExam !== null &&
+            report.daysUntilExam <= profile.weeksBeforeExam * 7;
 
           return (
             <div className="space-y-4">
@@ -1160,16 +1297,26 @@ export function StudyCardsView({
                     >
                       目标-4h
                     </GlassButton>
-                    <GlassButton
-                      size="xs"
-                      variant="secondary"
-                      onClick={() => {
-                        remediateStartEarlier(course.id, 2);
-                        toast.success(`《${course.name}》考前周数已提前 2 周`);
-                      }}
+                    <span
+                      className="inline-flex"
+                      title={
+                        startEarlierIneffective
+                          ? '距考不足当前复习周期，建议优先提高每日上限或削减目标'
+                          : '将考前复习启动窗口提前 2 周'
+                      }
                     >
-                      提前2周
-                    </GlassButton>
+                      <GlassButton
+                        size="xs"
+                        variant="secondary"
+                        disabled={startEarlierIneffective}
+                        onClick={() => {
+                          remediateStartEarlier(course.id, 2);
+                          toast.success(`《${course.name}》考前周数已提前 2 周`);
+                        }}
+                      >
+                        提前2周
+                      </GlassButton>
+                    </span>
                   </div>
                 </div>
               )}
