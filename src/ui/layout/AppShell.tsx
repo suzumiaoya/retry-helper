@@ -37,8 +37,12 @@ import {
   getDateForWeekAndDay,
   getWeekNumberForDate,
 } from '@/core/dateUtils';
+import { resolveAiBrand } from '@/core/ai/brandResolver';
+import { isTauriRuntime } from '@/services/storage';
+import type { AppUpdateInfo } from '@/services/updater';
 import { useAppStore } from '@/store/useAppStore';
 import { AiAdjustmentBar } from '@/ui/ai/AiAdjustmentBar';
+import { ProviderBrandIcon } from '@/ui/ai/ProviderBrandIcon';
 import { CalendarSidebar } from '@/ui/calendar/CalendarSidebar';
 import { WeekCalendarView } from '@/ui/calendar/WeekCalendarView';
 import {
@@ -83,6 +87,10 @@ const loadTaskPanel = () =>
   import('@/ui/tasks/TaskPanel').then((m) => ({
     default: m.TaskPanel,
   }));
+const loadUpdatePromptModal = () =>
+  import('@/ui/components/UpdatePromptModal').then((m) => ({
+    default: m.UpdatePromptModal,
+  }));
 
 const PendingPlanModal = lazy(loadPendingPlanModal);
 const ImportWizardModal = lazy(loadImportWizardModal);
@@ -90,6 +98,7 @@ const ConstraintsDrawer = lazy(loadConstraintsDrawer);
 const SettingsView = lazy(loadSettingsView);
 const StudyCardsView = lazy(loadStudyCardsView);
 const TaskPanel = lazy(loadTaskPanel);
+const UpdatePromptModal = lazy(loadUpdatePromptModal);
 
 type ActiveTab = 'calendar' | 'tasks' | 'study' | 'settings';
 
@@ -117,6 +126,7 @@ function formatShortMonthDay(d: Date): string {
 }
 
 export function AppShell() {
+  const hydrated = useAppStore((s) => s.hydrated);
   const settings = useAppStore((s) => s.settings);
   const tasks = useAppStore((s) => s.tasks);
   const snapshots = useAppStore((s) => s.snapshots);
@@ -126,6 +136,73 @@ export function AppShell() {
   const uiPreferences = useAppStore((s) => s.uiPreferences);
   const corruptBackupRaw = useAppStore((s) => s.corruptBackupRaw);
   const storageQuotaWarning = useAppStore((s) => s.storageQuotaWarning);
+
+  const aiBrand = useMemo(() => resolveAiBrand(llmConfig), [llmConfig]);
+  const [hasParkedAiDraft, setHasParkedAiDraft] = useState(false);
+  const [availableUpdate, setAvailableUpdate] = useState<AppUpdateInfo | null>(
+    null,
+  );
+  const autoUpdateCheckedRef = useRef(false);
+
+  useEffect(() => {
+    const onOpenUpdate = (ev: Event) => {
+      const detail = (ev as CustomEvent<AppUpdateInfo>).detail;
+      if (detail) {
+        setAvailableUpdate(detail);
+      }
+    };
+    const onDraftStatus = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ hasDraft?: boolean }>).detail;
+      setHasParkedAiDraft(Boolean(detail?.hasDraft));
+    };
+    window.addEventListener('smart-schedule:open-update-modal', onOpenUpdate);
+    window.addEventListener('smart-schedule:ai-draft-status', onDraftStatus);
+    return () => {
+      window.removeEventListener(
+        'smart-schedule:open-update-modal',
+        onOpenUpdate,
+      );
+      window.removeEventListener(
+        'smart-schedule:ai-draft-status',
+        onDraftStatus,
+      );
+    };
+  }, []);
+
+  // Silent startup update check for native Desktop / Android clients (delayed 3.5s, zero cold-boot overhead)
+  useEffect(() => {
+    if (
+      !hydrated ||
+      autoUpdateCheckedRef.current ||
+      !isTauriRuntime() ||
+      uiPreferences.autoCheckUpdates === false
+    ) {
+      return;
+    }
+    autoUpdateCheckedRef.current = true;
+    const skippedVersion = uiPreferences.skippedUpdateVersion;
+    const timer = window.setTimeout(() => {
+      void import('@/services/updater')
+        .then(({ checkForAppUpdate }) => checkForAppUpdate())
+        .then((res) => {
+          if (
+            res.ok &&
+            res.info.hasUpdate &&
+            res.info.latestVersion !== skippedVersion
+          ) {
+            setAvailableUpdate(res.info);
+          }
+        })
+        .catch(() => {
+          // Silent background check never surfaces errors to user
+        });
+    }, 3500);
+    return () => window.clearTimeout(timer);
+  }, [
+    hydrated,
+    uiPreferences.autoCheckUpdates,
+    uiPreferences.skippedUpdateVersion,
+  ]);
 
   const generatePlan = useAppStore((s) => s.generatePlan);
   const previewFullWeekReschedule = useAppStore((s) => s.previewFullWeekReschedule);
@@ -582,35 +659,39 @@ export function AppShell() {
 
   const activeTabIndex = Math.max(0, TAB_ORDER.indexOf(activeTab));
 
-  const renderMoreMenuPopover = () => (
+  const renderMoreMenuPopover = (isMobileMenu = false) => (
     <div
       role="menu"
       className="lg-popover lg-animate-popover absolute right-0 top-full z-50 mt-2.5 w-60 max-w-[calc(100vw-24px)] p-1.5"
     >
-      <button
-        type="button"
-        role="menuitem"
-        disabled={snapshots.length === 0}
-        onClick={() => {
-          setMoreMenuOpen(false);
-          handleUndo();
-        }}
-        className="lg-menu-item disabled:cursor-not-allowed disabled:opacity-45"
-      >
-        <span className="flex items-center gap-2.5">
-          <Undo2 className="h-4 w-4 text-[#007AFF] dark:text-[#0A84FF]" />
-          <span>撤销上一步</span>
-        </span>
-        {snapshots.length > 0 ? (
-          <span className="rounded-full bg-[#007AFF]/14 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[#0066D6] dark:bg-[#0A84FF]/24 dark:text-[#66B2FF]">
-            {snapshots.length}
-          </span>
-        ) : (
-          <span className="text-[11px] lg-text-muted">无记录</span>
-        )}
-      </button>
+      {isMobileMenu && (
+        <>
+          <button
+            type="button"
+            role="menuitem"
+            disabled={snapshots.length === 0}
+            onClick={() => {
+              setMoreMenuOpen(false);
+              handleUndo();
+            }}
+            className="lg-menu-item disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            <span className="flex items-center gap-2.5">
+              <Undo2 className="h-4 w-4 text-[#007AFF] dark:text-[#0A84FF]" />
+              <span>撤销上一步</span>
+            </span>
+            {snapshots.length > 0 ? (
+              <span className="rounded-full bg-[#007AFF]/14 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[#0066D6] dark:bg-[#0A84FF]/24 dark:text-[#66B2FF]">
+                {snapshots.length}
+              </span>
+            ) : (
+              <span className="text-[11px] lg-text-muted">无记录</span>
+            )}
+          </button>
 
-      <div className="lg-divider my-1.5 border-t" />
+          <div className="lg-divider my-1.5 border-t" />
+        </>
+      )}
 
       <button
         type="button"
@@ -942,8 +1023,29 @@ export function AppShell() {
             </button>
           )}
 
-          {/* Right: 2 Large h-8 Touch Targets (排程 + ···) */}
+          {/* Right: Compact h-8 Touch Targets (AI + 排程 + ···) */}
           <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() =>
+                window.dispatchEvent(
+                  new CustomEvent('smart-schedule:open-ai-copilot'),
+                )
+              }
+              aria-label={`打开统一 AI 助手（${aiBrand.label}）`}
+              title={`AI 助手 · ${aiBrand.label}`}
+              className="lg-btn lg-btn-secondary relative h-8 shrink-0 gap-1 px-2.5 text-[12px] font-semibold"
+            >
+              <ProviderBrandIcon brand={aiBrand.id} size={14} />
+              <span>AI</span>
+              {hasParkedAiDraft && (
+                <span
+                  aria-label="有未完成的 AI 追问草稿"
+                  className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-[#FF9500] ring-2 ring-white/80 dark:ring-[#1c1c1e]"
+                />
+              )}
+            </button>
+
             <GlassButton
               size="sm"
               variant="primary"
@@ -958,7 +1060,7 @@ export function AppShell() {
                 )
               }
               onClick={handlePlanButtonClick}
-              className={`h-8 px-3 text-[12px] ${
+              className={`h-8 px-2.5 text-[12px] ${
                 pendingPlan
                   ? 'shadow-[0_0_16px_-2px_rgba(0,122,255,0.65)]'
                   : ''
@@ -987,7 +1089,7 @@ export function AppShell() {
                   />
                 )}
               </button>
-              {moreMenuOpen && renderMoreMenuPopover()}
+              {moreMenuOpen && renderMoreMenuPopover(true)}
             </div>
           </div>
         </LiquidGlassSurface>
@@ -1154,15 +1256,21 @@ export function AppShell() {
                   new CustomEvent('smart-schedule:open-ai-copilot'),
                 )
               }
-              title="打开统一 AI Copilot（⌘K / Ctrl+K）"
-              aria-label="打开统一 AI Copilot"
-              className="lg-btn lg-btn-secondary h-8 shrink-0 gap-1.5 px-2.5 text-xs font-semibold"
+              title={`打开统一 AI Copilot · ${aiBrand.label}（⌘K / Ctrl+K）`}
+              aria-label={`打开统一 AI Copilot（${aiBrand.label}）`}
+              className="lg-btn lg-btn-secondary relative h-8 shrink-0 gap-1.5 px-2.5 text-xs font-semibold"
             >
-              <Sparkles className="h-3.5 w-3.5 text-[#007AFF] dark:text-[#66B2FF]" />
+              <ProviderBrandIcon brand={aiBrand.id} size={14} />
               <span>AI</span>
               <kbd className="hidden rounded border border-black/10 bg-black/[0.05] px-1 py-0.2 font-sans text-[10px] font-semibold lg-text-muted lg:inline dark:border-white/15 dark:bg-white/[0.10]">
                 ⌘K
               </kbd>
+              {hasParkedAiDraft && (
+                <span
+                  aria-label="有未完成的 AI 追问草稿"
+                  className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-[#FF9500] ring-2 ring-white/80 dark:ring-[#1c1c1e]"
+                />
+              )}
             </button>
 
             {/* 1. Crisp Apple Blue Primary Button: 排程 / 待确认方案 */}
@@ -1425,7 +1533,7 @@ export function AppShell() {
       <GlassDrawer
         open={tabletSidebarOpen}
         onClose={() => setTabletSidebarOpen(false)}
-        side="right"
+        side="left"
         widthClass="w-full max-w-[340px]"
         title="工作台侧栏"
         subtitle="待排任务队列、迷你月历与课程显示过滤"
@@ -1476,10 +1584,7 @@ export function AppShell() {
       </GlassDrawer>
 
       {/* Global Overlays */}
-      <AiAdjustmentBar
-        onApplied={handleNavigateToCalendar}
-        hideMobileFab={activeTab === 'study' || activeTab === 'settings'}
-      />
+      <AiAdjustmentBar onApplied={handleNavigateToCalendar} />
       {(pendingPlan !== null || hasPendingAiPlan) && (
         <Suspense fallback={null}>
           <PendingPlanModal onOpenConstraints={handleOpenConstraints} />
@@ -1498,6 +1603,14 @@ export function AppShell() {
           <ConstraintsDrawer
             open={constraintsOpen}
             onClose={handleCloseConstraints}
+          />
+        </Suspense>
+      )}
+      {availableUpdate && (
+        <Suspense fallback={null}>
+          <UpdatePromptModal
+            update={availableUpdate}
+            onClose={() => setAvailableUpdate(null)}
           />
         </Suspense>
       )}

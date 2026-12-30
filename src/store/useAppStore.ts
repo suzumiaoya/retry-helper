@@ -27,6 +27,7 @@ import {
   type InfeasibleTaskReport,
   type LlmCallResult,
   type LlmConfig,
+  type LlmStreamEvent,
   type ParsedFixedEventDraft,
   type ParsedTaskDraft,
   type PlanSnapshot,
@@ -549,6 +550,8 @@ export interface RequestAiAdjustmentOptions {
   history?: AiConversationTurn[];
   imageDataUrl?: string;
   now?: Date;
+  signal?: AbortSignal;
+  onStreamEvent?: (event: LlmStreamEvent) => void;
 }
 
 export interface ApplyAdjustmentResult extends ActionResult {
@@ -723,6 +726,7 @@ export interface AppStore extends AppState {
       cancelWholeSemester?: boolean;
       now?: Date;
       autoPreviewReschedule?: boolean;
+      autoScheduleNewTasks?: boolean;
     }
   ) => ApplyAdjustmentActionsResult;
 
@@ -3059,6 +3063,8 @@ export const useAppStore = create<AppStore>((set, get) => {
           now: options?.now,
         },
         replayResolver: matchReplayResponse,
+        signal: options?.signal,
+        onStreamEvent: options?.onStreamEvent,
       });
     },
 
@@ -3192,6 +3198,11 @@ export const useAppStore = create<AppStore>((set, get) => {
             mutationSummary: staged.summaries,
           },
         });
+      } else if (
+        options?.autoScheduleNewTasks &&
+        actions.some((a) => a.type === 'create_task')
+      ) {
+        get().generatePlan(now);
       }
 
       return {

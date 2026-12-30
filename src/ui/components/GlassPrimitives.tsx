@@ -1177,7 +1177,7 @@ export function ToastContainer({
       aria-label="通知提示"
       aria-live="polite"
       className={cx(
-        'pointer-events-none fixed inset-x-3 top-[60px] z-[60] flex flex-col items-center gap-2 md:inset-x-auto md:top-auto md:right-4 md:bottom-4 md:max-w-sm md:flex-col-reverse md:items-end',
+        'pointer-events-none fixed inset-x-3 top-auto bottom-[calc(74px+env(safe-area-inset-bottom))] z-[60] flex flex-col-reverse items-center gap-2 md:inset-x-auto md:right-4 md:bottom-4 md:left-auto md:max-w-sm md:items-end',
         className,
       )}
     >
@@ -1198,7 +1198,7 @@ export function ToastContainer({
             }
           }}
           className={cx(
-            'lg-toast-pill lg-animate-toast-down md:lg-animate-toast-up pointer-events-auto inline-flex max-w-full items-center gap-2 px-3.5 py-2 text-xs',
+            'lg-toast-pill lg-animate-toast-up pointer-events-auto inline-flex max-w-full items-center gap-2 px-3.5 py-2 text-xs',
             item.title || item.message.length > 26
               ? 'rounded-2xl'
               : 'rounded-full',
