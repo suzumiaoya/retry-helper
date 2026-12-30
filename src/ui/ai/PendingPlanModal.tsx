@@ -368,6 +368,7 @@ export function PendingPlanModal({
         )
       : false
   );
+  const [autoScheduleNewTasks, setAutoScheduleNewTasks] = useState(true);
   const [aiApplyError, setAiApplyError] = useState<string | null>(null);
   const lastAiPlanRef = useRef(pendingAiPlan);
 
@@ -381,6 +382,7 @@ export function PendingPlanModal({
           (a) => a.type === 'cancel_course_slot' && a.scope === 'all_weeks'
         )
       );
+      setAutoScheduleNewTasks(true);
       setAiApplyError(null);
     }
     lastAiPlanRef.current = pendingAiPlan;
@@ -398,6 +400,13 @@ export function PendingPlanModal({
     if (!pendingAiPlan) return false;
     return pendingAiPlan.plan.actions.some(
       (a, idx) => selectedIndices.has(idx) && a.type === 'cancel_course_slot'
+    );
+  }, [pendingAiPlan, selectedIndices]);
+
+  const hasSelectedCreateTask = useMemo(() => {
+    if (!pendingAiPlan) return false;
+    return pendingAiPlan.plan.actions.some(
+      (a, idx) => selectedIndices.has(idx) && a.type === 'create_task'
     );
   }, [pendingAiPlan, selectedIndices]);
 
@@ -446,7 +455,12 @@ export function PendingPlanModal({
     const res = applyAdjustmentActions(
       chosenActions,
       pendingAiPlan.plan.rawInput,
-      { cancelWholeSemester }
+      {
+        cancelWholeSemester,
+        autoScheduleNewTasks: hasSelectedCreateTask
+          ? autoScheduleNewTasks
+          : false,
+      }
     );
     if (!res.ok) {
       setAiApplyError(
@@ -454,6 +468,17 @@ export function PendingPlanModal({
       );
       toast.error(res.error ?? '变更应用失败，未修改原数据');
       return;
+    }
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('smart-schedule:ai-history-applied', {
+          detail: {
+            rawInput: pendingAiPlan.plan.rawInput,
+            appliedCount: chosenActions.length,
+          },
+        })
+      );
     }
 
     const triggerUndoFromToast = () => {
@@ -472,7 +497,7 @@ export function PendingPlanModal({
     const hasRescheduleModal = Boolean(useAppStore.getState().pendingPlan);
     if (hasRescheduleModal) {
       toast.withUndo(
-        `已原子应用 ${chosenActions.length} 项变更，请核对局部重排预览`,
+        `已原子应用 ${chosenActions.length} 项变更，请核对排程预览`,
         triggerUndoFromToast,
         { variant: 'info', durationMs: 4200 }
       );
@@ -692,6 +717,19 @@ export function PendingPlanModal({
                 </div>
               </div>
             )}
+            {hasSelectedCreateTask && (
+              <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-[#007AFF]/20 bg-[#007AFF]/[0.05] px-3 py-2 text-xs transition-colors hover:bg-[#007AFF]/[0.08] dark:border-[#0A84FF]/25 dark:bg-[#0A84FF]/[0.08]">
+                <input
+                  type="checkbox"
+                  checked={autoScheduleNewTasks}
+                  onChange={(e) => setAutoScheduleNewTasks(e.target.checked)}
+                  className="h-4 w-4 shrink-0 cursor-pointer accent-[#007AFF]"
+                />
+                <span className="font-medium lg-text-primary">
+                  应用后自动将新增任务排入空档
+                </span>
+              </label>
+            )}
             <div className="flex w-full flex-wrap items-center justify-between gap-2">
               <GlassButton
                 variant="ghost"
@@ -861,8 +899,8 @@ export function PendingPlanModal({
                 radius="pill"
                 bezelWidth={15}
                 refractionScale={20}
-                className="lg-animate-scale pointer-events-auto max-w-3xl"
-                contentClassName="flex-wrap justify-between gap-3 px-4 py-2"
+                className="lg-animate-scale pointer-events-auto max-w-3xl rounded-2xl! bg-white/92! shadow-lg backdrop-blur-xl sm:rounded-full! sm:bg-transparent! dark:bg-[#1c1c1e]/92! sm:dark:bg-transparent!"
+                contentClassName="flex-wrap justify-between gap-2 px-3.5 py-2 sm:gap-3 sm:px-4"
                 role="region"
                 aria-label="待确认排程方案栏"
               >

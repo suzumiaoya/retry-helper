@@ -19,6 +19,7 @@ import type {
   LlmConfig,
   LlmFailureReason,
   LlmFeature,
+  LlmStreamEvent,
   ParsedTaskDraft,
   PeriodItem,
   Settings,
@@ -169,6 +170,7 @@ export interface CallLlmParams {
   context?: LlmContext;
   replayResolver?: ReplayResolver;
   signal?: AbortSignal;
+  onStreamEvent?: (event: LlmStreamEvent) => void;
 }
 
 /**
@@ -1773,6 +1775,9 @@ export async function fetchLlmModels(
 interface RawTransportSuccess {
   ok: true;
   bodyText: string;
+  streamed?: boolean;
+  content?: string;
+  reasoningText?: string;
 }
 
 interface RawTransportFailure {
@@ -1781,14 +1786,176 @@ interface RawTransportFailure {
   message: string;
 }
 
+interface SseParseState {
+  content: string;
+  reasoning: string;
+  hasEmittedReasoningStage: boolean;
+  sawAnyData: boolean;
+}
+
+function processSseLine(
+  rawLine: string,
+  state: SseParseState,
+  onStreamEvent?: (event: LlmStreamEvent) => void
+): void {
+  const trimmed = rawLine.trim();
+  if (!trimmed || !trimmed.startsWith('data:')) {
+    return;
+  }
+
+  const dataStr = trimmed.slice(5).trim();
+  if (!dataStr || dataStr === '[DONE]') {
+    return;
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(dataStr);
+  } catch {
+    return;
+  }
+
+  if (!isPlainObject(parsed)) {
+    return;
+  }
+
+  const choices = parsed.choices;
+  if (!Array.isArray(choices) || choices.length === 0) {
+    return;
+  }
+
+  const firstChoice = choices[0];
+  if (!isPlainObject(firstChoice)) {
+    return;
+  }
+
+  state.sawAnyData = true;
+
+  const delta = isPlainObject(firstChoice.delta) ? firstChoice.delta : null;
+  const message = isPlainObject(firstChoice.message) ? firstChoice.message : null;
+  const source = delta ?? message;
+  if (!source) {
+    return;
+  }
+
+  const reasoningPiece =
+    typeof source.reasoning_content === 'string'
+      ? source.reasoning_content
+      : typeof source.reasoning === 'string'
+        ? source.reasoning
+        : '';
+
+  if (reasoningPiece) {
+    if (!state.hasEmittedReasoningStage) {
+      state.hasEmittedReasoningStage = true;
+      onStreamEvent?.({
+        type: 'stage',
+        stage: 'reasoning',
+        label: '模型正在深度思考…',
+      });
+    }
+    state.reasoning += reasoningPiece;
+    onStreamEvent?.({
+      type: 'reasoning_delta',
+      text: reasoningPiece,
+    });
+  }
+
+  const contentPiece = typeof source.content === 'string' ? source.content : '';
+  if (contentPiece) {
+    state.content += contentPiece;
+    onStreamEvent?.({
+      type: 'content_delta',
+      length: state.content.length,
+    });
+  }
+}
+
+async function readSseResponseStream(
+  response: Response,
+  onStreamEvent?: (event: LlmStreamEvent) => void
+): Promise<{ content: string; reasoningText?: string; sawAnyData: boolean }> {
+  const reader = response.body!.getReader();
+  const decoder = new TextDecoder('utf-8');
+  const state: SseParseState = {
+    content: '',
+    reasoning: '',
+    hasEmittedReasoningStage: false,
+    sawAnyData: false,
+  };
+  let lineBuffer = '';
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) {
+        break;
+      }
+      lineBuffer += decoder.decode(value, { stream: true });
+      const lines = lineBuffer.split(/\r?\n/);
+      lineBuffer = lines.pop() ?? '';
+      for (const line of lines) {
+        processSseLine(line, state, onStreamEvent);
+      }
+    }
+    lineBuffer += decoder.decode();
+    if (lineBuffer.trim()) {
+      for (const line of lineBuffer.split(/\r?\n/)) {
+        processSseLine(line, state, onStreamEvent);
+      }
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // ignore if already released
+    }
+  }
+
+  const trimmedReasoning = state.reasoning.trim();
+  return {
+    content: state.content,
+    ...(trimmedReasoning ? { reasoningText: state.reasoning } : {}),
+    sawAnyData: state.sawAnyData,
+  };
+}
+
+function parseBufferedSseText(
+  rawText: string,
+  onStreamEvent?: (event: LlmStreamEvent) => void
+): { content: string; reasoningText?: string; sawAnyData: boolean } {
+  const state: SseParseState = {
+    content: '',
+    reasoning: '',
+    hasEmittedReasoningStage: false,
+    sawAnyData: false,
+  };
+  for (const line of rawText.split(/\r?\n/)) {
+    processSseLine(line, state, onStreamEvent);
+  }
+  const trimmedReasoning = state.reasoning.trim();
+  return {
+    content: state.content,
+    ...(trimmedReasoning ? { reasoningText: state.reasoning } : {}),
+    sawAnyData: state.sawAnyData,
+  };
+}
+
 async function sendCompletionRequest(
   url: string,
   apiKey: string,
   bodyJson: string,
   timeoutMs: number,
-  externalSignal?: AbortSignal
+  externalSignal?: AbortSignal,
+  streamOptions?: {
+    expectStream: boolean;
+    onStreamEvent?: (event: LlmStreamEvent) => void;
+  }
 ): Promise<RawTransportSuccess | RawTransportFailure> {
   if (isTauriRuntime()) {
+    if (externalSignal?.aborted) {
+      return { ok: false, reason: 'aborted', message: '请求已取消' };
+    }
     try {
       const bodyText = await invoke<string>('llm_proxy_request', {
         url,
@@ -1796,6 +1963,9 @@ async function sendCompletionRequest(
         bodyJson,
         timeoutMs,
       });
+      if (externalSignal?.aborted) {
+        return { ok: false, reason: 'aborted', message: '请求已取消' };
+      }
       return { ok: true, bodyText };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -1831,6 +2001,9 @@ async function sendCompletionRequest(
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
     };
+    if (streamOptions?.expectStream) {
+      headers.Accept = 'text/event-stream, application/json';
+    }
     const trimmedKey = apiKey.trim();
     if (trimmedKey) {
       headers.Authorization = `Bearer ${trimmedKey}`;
@@ -1843,14 +2016,60 @@ async function sendCompletionRequest(
       signal: controller.signal,
     });
 
-    const responseText = await response.text();
     if (!response.ok) {
+      const responseText = await response.text();
       const snippet = responseText.slice(0, 300);
       return {
         ok: false,
         reason: 'http_error',
         message: `HTTP ${response.status} ${response.statusText}: ${snippet}`,
       };
+    }
+
+    const contentType = (
+      response.headers?.get?.('content-type') ?? ''
+    ).toLowerCase();
+    const isSseResponse = contentType.includes('text/event-stream');
+
+    if (
+      streamOptions?.expectStream &&
+      isSseResponse &&
+      response.body &&
+      typeof response.body.getReader === 'function'
+    ) {
+      const streamed = await readSseResponseStream(
+        response,
+        streamOptions.onStreamEvent
+      );
+      return {
+        ok: true,
+        bodyText: '',
+        streamed: true,
+        content: streamed.content,
+        reasoningText: streamed.reasoningText,
+      };
+    }
+
+    const responseText = await response.text();
+
+    // Resilient fallback: handle relays that return SSE payloads without text/event-stream header
+    if (
+      streamOptions?.expectStream &&
+      (isSseResponse || responseText.trimStart().startsWith('data:'))
+    ) {
+      const parsedSse = parseBufferedSseText(
+        responseText,
+        streamOptions.onStreamEvent
+      );
+      if (parsedSse.sawAnyData) {
+        return {
+          ok: true,
+          bodyText: responseText,
+          streamed: true,
+          content: parsedSse.content,
+          reasoningText: parsedSse.reasoningText,
+        };
+      }
     }
 
     return { ok: true, bodyText: responseText };
@@ -1881,7 +2100,9 @@ async function sendCompletionRequest(
 
 function extractAssistantMessageContent(
   envelopeText: string
-): { ok: true; content: string } | { ok: false; error: string } {
+):
+  | { ok: true; content: string; reasoningText?: string }
+  | { ok: false; error: string } {
   let envelope: unknown;
   try {
     envelope = JSON.parse(envelopeText);
@@ -1908,7 +2129,20 @@ function extractAssistantMessageContent(
     return { ok: false, error: '模型返回内容不是文本字符串' };
   }
 
-  return { ok: true, content };
+  const rawReasoning =
+    typeof firstChoice.message.reasoning_content === 'string'
+      ? firstChoice.message.reasoning_content
+      : typeof firstChoice.message.reasoning === 'string'
+        ? firstChoice.message.reasoning
+        : undefined;
+  const reasoningText =
+    rawReasoning && rawReasoning.trim() ? rawReasoning : undefined;
+
+  return {
+    ok: true,
+    content,
+    ...(reasoningText ? { reasoningText } : {}),
+  };
 }
 
 /**
@@ -1918,10 +2152,32 @@ function extractAssistantMessageContent(
 export async function callLlm<T>(
   params: CallLlmParams
 ): Promise<LlmCallResult<T>> {
-  const { feature, userInput, config, context, replayResolver, signal } = params;
+  const {
+    feature,
+    userInput,
+    config,
+    context,
+    replayResolver,
+    signal,
+    onStreamEvent,
+  } = params;
+
+  const coursesCount = context?.courses?.length ?? 0;
+  const tasksCount = context?.tasks?.length ?? 0;
+  onStreamEvent?.({
+    type: 'stage',
+    stage: 'context',
+    label: `已读取 ${coursesCount} 门课程 · ${tasksCount} 项任务上下文`,
+  });
 
   // AC-10 & NFR-2: Replay mode NEVER makes any network call.
   if (config.replayMode) {
+    onStreamEvent?.({
+      type: 'stage',
+      stage: 'requesting',
+      label: '正在离线回放库中匹配场景…',
+    });
+
     if (!replayResolver) {
       return {
         ok: false,
@@ -1939,6 +2195,12 @@ export async function callLlm<T>(
         fromReplay: true,
       };
     }
+
+    onStreamEvent?.({
+      type: 'stage',
+      stage: 'validating',
+      label: '正在执行本地结构化与规则校验…',
+    });
 
     const validated = validateFeatureResponse(
       feature,
@@ -1960,6 +2222,9 @@ export async function callLlm<T>(
       data: validated.data as T,
       fromReplay: true,
       latencyMs: replayResult.latencyMs ?? 0,
+      ...(replayResult.reasoningText
+        ? { reasoningText: replayResult.reasoningText }
+        : {}),
     };
   }
 
@@ -1988,6 +2253,8 @@ export async function callLlm<T>(
     1_000,
     Math.min(120_000, Math.round(config.timeoutMs || 60_000))
   );
+  const enableWebStreaming = Boolean(onStreamEvent) && !isTauriRuntime();
+  const modelLabel = config.model.trim() || 'deepseek-chat';
 
   // NFR-1 & NFR-8: At most 2 attempts (1 initial + 1 retry)
   const MAX_ATTEMPTS = 2;
@@ -2008,14 +2275,27 @@ export async function callLlm<T>(
       config,
       retryHint
     );
-    const bodyJson = JSON.stringify(payload);
+    const bodyJson = JSON.stringify(
+      enableWebStreaming ? { ...payload, stream: true } : payload
+    );
+
+    if (attempt === 1) {
+      onStreamEvent?.({
+        type: 'stage',
+        stage: 'requesting',
+        label: `正在连接 ${modelLabel} 解析日程意图…`,
+      });
+    }
 
     const transport = await sendCompletionRequest(
       url,
       config.apiKey,
       bodyJson,
       timeoutMs,
-      signal
+      signal,
+      enableWebStreaming
+        ? { expectStream: true, onStreamEvent }
+        : undefined
     );
 
     if (!transport.ok) {
@@ -2038,27 +2318,64 @@ export async function callLlm<T>(
       };
       // Retry once only on timeout
       if (transport.reason === 'timeout' && attempt < MAX_ATTEMPTS) {
+        onStreamEvent?.({
+          type: 'stage',
+          stage: 'retrying',
+          label: '请求超时，正在自动重试一次…',
+        });
         continue;
       }
       return lastError;
     }
 
-    const extracted = extractAssistantMessageContent(transport.bodyText);
-    if (!extracted.ok) {
-      lastError = {
-        ok: false,
-        reason: 'invalid_json',
-        message: extracted.error,
-        step: 'response_parse',
-      };
-      retryHint = extracted.error;
-      if (attempt < MAX_ATTEMPTS) {
-        continue;
+    let rawContent = '';
+    let reasoningText: string | undefined;
+
+    if (transport.streamed) {
+      rawContent = transport.content ?? '';
+      reasoningText = transport.reasoningText;
+    } else {
+      const extracted = extractAssistantMessageContent(transport.bodyText);
+      if (!extracted.ok) {
+        lastError = {
+          ok: false,
+          reason: 'invalid_json',
+          message: extracted.error,
+          step: 'response_parse',
+        };
+        retryHint = extracted.error;
+        if (attempt < MAX_ATTEMPTS) {
+          onStreamEvent?.({
+            type: 'stage',
+            stage: 'retrying',
+            label: '响应结构异常，正在自动修正重试…',
+          });
+          continue;
+        }
+        return lastError;
       }
-      return lastError;
+      rawContent = extracted.content;
+      reasoningText = extracted.reasoningText;
+      if (reasoningText) {
+        onStreamEvent?.({
+          type: 'stage',
+          stage: 'reasoning',
+          label: '已获取模型推理过程',
+        });
+        onStreamEvent?.({
+          type: 'reasoning_delta',
+          text: reasoningText,
+        });
+      }
     }
 
-    const parsedJson = parseJsonContent(extracted.content);
+    onStreamEvent?.({
+      type: 'stage',
+      stage: 'validating',
+      label: '正在执行本地结构化与规则校验…',
+    });
+
+    const parsedJson = parseJsonContent(rawContent);
     if (!parsedJson.ok) {
       lastError = {
         ok: false,
@@ -2068,6 +2385,11 @@ export async function callLlm<T>(
       };
       retryHint = parsedJson.error;
       if (attempt < MAX_ATTEMPTS) {
+        onStreamEvent?.({
+          type: 'stage',
+          stage: 'retrying',
+          label: '返回内容未能解析为 JSON，正在自动重试…',
+        });
         continue;
       }
       return lastError;
@@ -2087,6 +2409,11 @@ export async function callLlm<T>(
       };
       retryHint = validated.error;
       if (attempt < MAX_ATTEMPTS) {
+        onStreamEvent?.({
+          type: 'stage',
+          stage: 'retrying',
+          label: '字段校验未通过，正在自动修正重试…',
+        });
         continue;
       }
       return lastError;
@@ -2097,6 +2424,7 @@ export async function callLlm<T>(
       data: validated.data as T,
       fromReplay: false,
       latencyMs: Date.now() - startTime,
+      ...(reasoningText ? { reasoningText } : {}),
     };
   }
 
