@@ -12,6 +12,7 @@ export const STORAGE_KEYS = {
   STATE: 'smart-schedule:v1:state',
   LLM: 'smart-schedule:v1:llm',
   CORRUPT: 'smart-schedule:v1:state:corrupt',
+  AI_HISTORY: 'smart-schedule:v1:ai-history',
 } as const;
 
 // ============================================================================
@@ -388,6 +389,10 @@ export interface UiPreferences {
   wallpaperBlur?: number;
   /** Custom wallpaper dark scrim opacity in % (0..60, default 10) */
   wallpaperDim?: number;
+  /** Desktop/Android startup silent update check (default true) */
+  autoCheckUpdates?: boolean;
+  /** Version tag skipped by the user during update prompt (e.g. '1.2.1') */
+  skippedUpdateVersion?: string | null;
 }
 
 export const DEFAULT_UI_PREFERENCES: UiPreferences = {
@@ -398,6 +403,8 @@ export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   customWallpaperUrl: null,
   wallpaperBlur: 0,
   wallpaperDim: 10,
+  autoCheckUpdates: true,
+  skippedUpdateVersion: null,
 };
 
 /** Persisted single JSON application state tree (stored separately from LlmConfig) */
@@ -570,12 +577,28 @@ export type LlmFailureReason =
   | 'replay_miss'
   | 'aborted';
 
+export type LlmStreamEvent =
+  | {
+      type: 'stage';
+      stage: 'context' | 'requesting' | 'reasoning' | 'validating' | 'retrying';
+      label: string;
+    }
+  | {
+      type: 'reasoning_delta';
+      text: string;
+    }
+  | {
+      type: 'content_delta';
+      length: number;
+    };
+
 export type LlmCallResult<T> =
   | {
       ok: true;
       data: T;
       fromReplay: boolean;
       latencyMs?: number;
+      reasoningText?: string;
     }
   | {
       ok: false;

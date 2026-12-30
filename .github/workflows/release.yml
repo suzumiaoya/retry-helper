@@ -212,11 +212,14 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           NO_STRIP: "true"
         with:
           releaseId: ${{ needs.create-release.outputs.release_id }}
           tauriScript: tauri
           args: ${{ matrix.args }}
+          includeUpdaterJson: false
 
   build-android:
     name: Build Android APK (arm64)
@@ -476,6 +479,153 @@ jobs:
     if: ${{ always() && needs.create-release.result == 'success' && needs.build-android.result == 'success' && (needs.build-web.result == 'success' || needs.build-web.result == 'skipped') && (needs.build-tauri.result == 'success' || needs.build-tauri.result == 'skipped') }}
     runs-on: ubuntu-latest
     steps:
+      - name: Generate and upload Tauri updater latest.json
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPO: ${{ github.repository }}
+          RELEASE_ID: ${{ needs.create-release.outputs.release_id }}
+          TAG_NAME: ${{ needs.create-release.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+
+          RELEASE_FILE="/tmp/smartschedule-release.json"
+          ASSETS_FILE="/tmp/smartschedule-assets.json"
+          LATEST_JSON="/tmp/latest.json"
+          rm -f "$RELEASE_FILE" "$ASSETS_FILE" "$LATEST_JSON"
+          trap 'rm -f "$RELEASE_FILE" "$ASSETS_FILE" "$LATEST_JSON"' EXIT
+
+          gh api "repos/${GITHUB_REPO}/releases/${RELEASE_ID}" > "$RELEASE_FILE"
+          gh api "repos/${GITHUB_REPO}/releases/${RELEASE_ID}/assets?per_page=100" > "$ASSETS_FILE"
+
+          python3 - "$RELEASE_FILE" "$ASSETS_FILE" "$LATEST_JSON" <<'PYEOF'
+          import datetime
+          import json
+          import os
+          import subprocess
+          import sys
+          import urllib.parse
+
+          repo = os.environ["GITHUB_REPO"]
+          tag = os.environ["TAG_NAME"]
+
+          with open(sys.argv[1], "r", encoding="utf-8") as f:
+              release = json.load(f)
+          with open(sys.argv[2], "r", encoding="utf-8") as f:
+              assets = json.load(f)
+          out_path = sys.argv[3]
+
+          version = tag.lstrip("vV")
+          notes = (release.get("body") or "").strip()
+          pub_date = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+          assets_by_name = {a["name"]: a for a in assets}
+          sig_assets = [a for a in assets if a["name"].lower().endswith(".sig")]
+
+          if not sig_assets:
+              print("No .sig updater signature assets found on this release; skipping latest.json generation.")
+              sys.exit(0)
+
+          def download_signature(asset_id: int) -> str:
+              out = subprocess.check_output(
+                  [
+                      "gh",
+                      "api",
+                      "-H",
+                      "Accept: application/octet-stream",
+                      f"repos/{repo}/releases/assets/{asset_id}",
+                  ],
+                  text=True,
+              )
+              return out.strip()
+
+          def public_download_url(asset_name: str) -> str:
+              encoded_tag = urllib.parse.quote(tag, safe="")
+              encoded_name = urllib.parse.quote(asset_name, safe="")
+              return f"https://github.com/{repo}/releases/download/{encoded_tag}/{encoded_name}"
+
+          platforms = {}
+          windows_fallback = None
+          darwin_fallback = None
+
+          for sig in sig_assets:
+              sig_name = sig["name"]
+              bin_name = sig_name[:-4]
+              if bin_name not in assets_by_name:
+                  print(f"Skipping orphan signature without companion binary: {sig_name}")
+                  continue
+
+              lower = bin_name.lower()
+              signature = download_signature(sig["id"])
+              if not signature:
+                  print(f"Skipping empty signature: {sig_name}")
+                  continue
+
+              entry = {
+                  "signature": signature,
+                  "url": public_download_url(bin_name),
+              }
+
+              if lower.endswith("-setup.exe"):
+                  platforms["windows-x86_64"] = entry
+              elif lower.endswith(".msi") or lower.endswith(".nsis.zip"):
+                  windows_fallback = entry
+              elif lower.endswith(".app.tar.gz"):
+                  if "aarch64" in lower or "arm64" in lower:
+                      platforms["darwin-aarch64"] = entry
+                  elif "x64" in lower or "x86_64" in lower or "intel" in lower:
+                      platforms["darwin-x86_64"] = entry
+                  elif "universal" in lower:
+                      platforms.setdefault("darwin-aarch64", entry)
+                      platforms.setdefault("darwin-x86_64", entry)
+                  else:
+                      darwin_fallback = entry
+              elif lower.endswith(".appimage"):
+                  if "aarch64" in lower or "arm64" in lower:
+                      platforms["linux-aarch64"] = entry
+                  else:
+                      platforms["linux-x86_64"] = entry
+
+          if "windows-x86_64" not in platforms and windows_fallback:
+              platforms["windows-x86_64"] = windows_fallback
+
+          if darwin_fallback and "darwin-aarch64" not in platforms and "darwin-x86_64" not in platforms:
+              platforms["darwin-aarch64"] = darwin_fallback
+
+          if not platforms:
+              print("No matching updater platform entries found; skipping latest.json upload.")
+              sys.exit(0)
+
+          manifest = {
+              "version": version,
+              "notes": notes,
+              "pub_date": pub_date,
+              "platforms": platforms,
+          }
+
+          with open(out_path, "w", encoding="utf-8") as f:
+              json.dump(manifest, f, ensure_ascii=False, indent=2)
+              f.write("\n")
+
+          print(f"Generated latest.json for v{version} with platforms: {sorted(platforms.keys())}")
+          for key in sorted(platforms.keys()):
+              print(f"  - {key}: {platforms[key]['url']}")
+          PYEOF
+
+          if [ -f "$LATEST_JSON" ]; then
+            EXISTING_IDS=$(gh api "repos/${GITHUB_REPO}/releases/${RELEASE_ID}/assets?per_page=100" \
+              --jq '.[] | select(.name == "latest.json") | .id' || true)
+            for ASSET_ID in $EXISTING_IDS; do
+              gh api --method DELETE "repos/${GITHUB_REPO}/releases/assets/${ASSET_ID}"
+            done
+
+            curl -fsSL --fail-with-body -X POST \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Content-Type: application/json" \
+              "https://uploads.github.com/repos/${GITHUB_REPO}/releases/${RELEASE_ID}/assets?name=latest.json" \
+              --data-binary "@${LATEST_JSON}"
+            echo "Uploaded latest.json successfully."
+          fi
+
       - name: Publish draft release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

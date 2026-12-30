@@ -1,4 +1,5 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -428,9 +429,317 @@ fn save_backup_snapshot(
     Ok(target_path.to_string_lossy().to_string())
 }
 
+#[derive(Debug, Clone, Deserialize)]
+struct GitHubReleaseAsset {
+    name: String,
+    browser_download_url: String,
+    size: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct GitHubLatestRelease {
+    tag_name: String,
+    html_url: String,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    published_at: Option<String>,
+    #[serde(default)]
+    assets: Vec<GitHubReleaseAsset>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GitHubReleaseCheckResult {
+    current_version: String,
+    latest_version: String,
+    has_update: bool,
+    release_url: String,
+    release_notes: String,
+    published_at: Option<String>,
+    download_url: Option<String>,
+    asset_name: Option<String>,
+    asset_size: Option<u64>,
+    platform: String,
+    arch: String,
+}
+
+const GITHUB_LATEST_RELEASE_API_URL: &str =
+    "https://api.github.com/repos/suzumiaoya/retry-helper/releases/latest";
+
+fn strip_version_prefix(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let stripped = trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed);
+    stripped
+        .split('+')
+        .next()
+        .unwrap_or(stripped)
+        .trim()
+        .to_string()
+}
+
+fn parse_semver(raw: &str) -> ((u64, u64, u64), Option<String>) {
+    let normalized = strip_version_prefix(raw);
+    let (core_str, pre_str) = match normalized.split_once('-') {
+        Some((core, pre)) => {
+            let trimmed_pre = pre.trim();
+            (
+                core,
+                if trimmed_pre.is_empty() {
+                    None
+                } else {
+                    Some(trimmed_pre.to_string())
+                },
+            )
+        }
+        None => (normalized.as_str(), None),
+    };
+
+    let mut parts = core_str.split('.').map(|segment| {
+        let digits: String = segment
+            .trim()
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        digits.parse::<u64>().unwrap_or(0)
+    });
+
+    let major = parts.next().unwrap_or(0);
+    let minor = parts.next().unwrap_or(0);
+    let patch = parts.next().unwrap_or(0);
+    ((major, minor, patch), pre_str)
+}
+
+/// Compares two SemVer strings (`current` vs `latest`), stripping leading `v`/`V` and
+/// build metadata (`+...`), comparing `major.minor.patch` numerically, and ordering
+/// prerelease identifiers per SemVer 2.0.0.
+fn compare_semver(current: &str, latest: &str) -> Ordering {
+    let (cur_core, cur_pre) = parse_semver(current);
+    let (lat_core, lat_pre) = parse_semver(latest);
+
+    match cur_core.cmp(&lat_core) {
+        Ordering::Equal => match (cur_pre, lat_pre) {
+            (None, None) => Ordering::Equal,
+            (None, Some(_)) => Ordering::Greater,
+            (Some(_), None) => Ordering::Less,
+            (Some(a), Some(b)) => {
+                let a_ids: Vec<&str> = a.split('.').collect();
+                let b_ids: Vec<&str> = b.split('.').collect();
+                for (ai, bi) in a_ids.iter().zip(b_ids.iter()) {
+                    let ord = match (ai.parse::<u64>(), bi.parse::<u64>()) {
+                        (Ok(an), Ok(bn)) => an.cmp(&bn),
+                        (Ok(_), Err(_)) => Ordering::Less,
+                        (Err(_), Ok(_)) => Ordering::Greater,
+                        (Err(_), Err(_)) => ai.cmp(bi),
+                    };
+                    if ord != Ordering::Equal {
+                        return ord;
+                    }
+                }
+                a_ids.len().cmp(&b_ids.len())
+            }
+        },
+        other => other,
+    }
+}
+
+/// Selects the best downloadable installer asset for a given OS and CPU architecture,
+/// ignoring `.sig` updater signature files.
+fn select_release_asset<'a>(
+    assets: &'a [GitHubReleaseAsset],
+    os: &str,
+    arch: &str,
+) -> Option<&'a GitHubReleaseAsset> {
+    let os_norm = os.trim().to_ascii_lowercase();
+    let arch_norm = arch.trim().to_ascii_lowercase();
+
+    let candidates: Vec<(&'a GitHubReleaseAsset, String)> = assets
+        .iter()
+        .map(|asset| (asset, asset.name.to_ascii_lowercase()))
+        .filter(|(_, lower)| !lower.ends_with(".sig"))
+        .collect();
+
+    let find_first = |pred: &dyn Fn(&str) -> bool| -> Option<&'a GitHubReleaseAsset> {
+        candidates
+            .iter()
+            .find(|(_, lower)| pred(lower))
+            .map(|(asset, _)| *asset)
+    };
+
+    match os_norm.as_str() {
+        "android" => find_first(&|n| {
+            n.ends_with(".apk") && (n.contains("arm64") || n.contains("aarch64"))
+        })
+        .or_else(|| find_first(&|n| n.ends_with(".apk"))),
+
+        "windows" => find_first(&|n| n.ends_with("setup.exe"))
+            .or_else(|| find_first(&|n| n.ends_with(".msi")))
+            .or_else(|| find_first(&|n| n.ends_with(".exe"))),
+
+        "macos" => {
+            let arch_match = if arch_norm == "aarch64" || arch_norm == "arm64" {
+                find_first(&|n| {
+                    n.ends_with(".dmg") && (n.contains("aarch64") || n.contains("arm64"))
+                })
+            } else if arch_norm == "x86_64" || arch_norm == "x64" {
+                find_first(&|n| {
+                    n.ends_with(".dmg")
+                        && (n.contains("x64") || n.contains("x86_64") || n.contains("intel"))
+                })
+            } else {
+                None
+            };
+
+            arch_match
+                .or_else(|| find_first(&|n| n.ends_with(".dmg") && n.contains("universal")))
+                .or_else(|| find_first(&|n| n.ends_with(".dmg")))
+        }
+
+        "linux" => find_first(&|n| n.ends_with(".appimage"))
+            .or_else(|| find_first(&|n| n.ends_with(".deb")))
+            .or_else(|| find_first(&|n| n.ends_with(".rpm"))),
+
+        _ => None,
+    }
+}
+
+/// Checks GitHub's latest release API natively from Rust (used on Android and as
+/// a desktop fallback when Tauri's signed updater manifest is unavailable).
+#[tauri::command]
+async fn check_github_release(app: tauri::AppHandle) -> Result<GitHubReleaseCheckResult, String> {
+    let timeout = Duration::from_secs(12);
+    let client = reqwest::Client::builder()
+        .timeout(timeout)
+        .build()
+        .map_err(|e| format!("初始化 HTTP 客户端失败: {e}"))?;
+
+    let user_agent = concat!("SmartSchedule/", env!("CARGO_PKG_VERSION"));
+    let request = client
+        .get(GITHUB_LATEST_RELEASE_API_URL)
+        .header("User-Agent", user_agent)
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28");
+
+    let response = tokio::time::timeout(timeout, request.send())
+        .await
+        .map_err(|_| "检查更新请求超时（超过 12 秒）".to_string())?
+        .map_err(|e| {
+            if e.is_timeout() {
+                "检查更新请求超时（超过 12 秒）".to_string()
+            } else if e.is_connect() {
+                format!("无法连接到 GitHub 更新服务器: {e}")
+            } else {
+                format!("检查更新网络请求失败: {e}")
+            }
+        })?;
+
+    let status = response.status();
+    let response_text = tokio::time::timeout(timeout, response.text())
+        .await
+        .map_err(|_| "读取更新信息响应超时".to_string())?
+        .map_err(|e| format!("读取更新信息失败: {e}"))?;
+
+    if !status.is_success() {
+        let code = status.as_u16();
+        if code == 404 {
+            return Err("尚未找到已发布的正式版本".to_string());
+        }
+        if code == 403 || code == 429 {
+            return Err("GitHub API 请求频率受限，请稍后再试或前往发布页查看".to_string());
+        }
+        let reason = status.canonical_reason().unwrap_or("Error");
+        return Err(format!("获取最新版本失败：HTTP {code} {reason}"));
+    }
+
+    let release: GitHubLatestRelease = serde_json::from_str(&response_text)
+        .map_err(|e| format!("解析 GitHub Release 信息失败: {e}"))?;
+
+    let current_version = strip_version_prefix(&app.package_info().version.to_string());
+    let latest_version = strip_version_prefix(&release.tag_name);
+    let has_update = compare_semver(&current_version, &latest_version) == Ordering::Less;
+
+    let platform = std::env::consts::OS.to_string();
+    let arch = std::env::consts::ARCH.to_string();
+    let matched_asset = select_release_asset(&release.assets, &platform, &arch);
+
+    Ok(GitHubReleaseCheckResult {
+        current_version,
+        latest_version,
+        has_update,
+        release_url: release.html_url,
+        release_notes: release.body.unwrap_or_default().trim().to_string(),
+        published_at: release.published_at,
+        download_url: matched_asset.map(|a| a.browser_download_url.clone()),
+        asset_name: matched_asset.map(|a| a.name.clone()),
+        asset_size: matched_asset.map(|a| a.size),
+        platform,
+        arch,
+    })
+}
+
+/// Opens a validated HTTP(S) URL using the native desktop OS launcher.
+/// On mobile platforms, returns an explicit error so the frontend falls back to `window.open`.
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = validate_http_url(&url)?;
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err("无效的外部链接：包含非法控制字符".to_string());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", trimmed])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("无法打开外部链接: {e}"))?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("无法打开外部链接: {e}"))?;
+        Ok(())
+    }
+
+    #[cfg(all(
+        unix,
+        not(target_os = "macos"),
+        not(target_os = "android"),
+        not(target_os = "ios")
+    ))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("无法打开外部链接: {e}"))?;
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = trimmed;
+        Err("移动端请使用系统浏览器打开外部链接".to_string())
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(desktop)]
+    let builder = builder
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init());
+
+    builder
         .invoke_handler(tauri::generate_handler![
             llm_proxy_request,
             llm_fetch_models,
@@ -440,6 +749,8 @@ pub fn run() {
             get_desktop_info,
             open_data_dir,
             save_backup_snapshot,
+            check_github_release,
+            open_external_url,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -540,5 +851,127 @@ mod tests {
         assert!(validate_http_url("").is_err());
         assert!(validate_http_url("ftp://example.com/models").is_err());
         assert!(validate_http_url("file:///etc/passwd").is_err());
+    }
+
+    #[test]
+    fn compare_semver_handles_numeric_prefixes_and_prereleases() {
+        assert_eq!(compare_semver("1.1.1", "1.2.0"), Ordering::Less);
+        assert_eq!(compare_semver("1.2.0", "1.1.1"), Ordering::Greater);
+        assert_eq!(compare_semver("v1.2.0", "1.2.0"), Ordering::Equal);
+        assert_eq!(compare_semver("V1.2.1", "v1.2.0"), Ordering::Greater);
+        assert_eq!(compare_semver("1.2.0", "1.10.0"), Ordering::Less);
+        assert_eq!(compare_semver("1.2.0+build.1", "1.2.0+build.99"), Ordering::Equal);
+        assert_eq!(compare_semver("1.2.0-beta.1", "1.2.0"), Ordering::Less);
+        assert_eq!(compare_semver("1.2.0", "1.2.0-rc.1"), Ordering::Greater);
+        assert_eq!(compare_semver("1.2.0-alpha.1", "1.2.0-beta.1"), Ordering::Less);
+        assert_eq!(compare_semver("1.2.0-beta.2", "1.2.0-beta.10"), Ordering::Less);
+        assert_eq!(compare_semver("1.2.0-alpha", "1.2.0-alpha.1"), Ordering::Less);
+    }
+
+    fn make_asset(name: &str) -> GitHubReleaseAsset {
+        GitHubReleaseAsset {
+            name: name.to_string(),
+            browser_download_url: format!(
+                "https://github.com/suzumiaoya/retry-helper/releases/download/v1.2.0/{name}"
+            ),
+            size: 1024,
+        }
+    }
+
+    #[test]
+    fn select_release_asset_matches_all_four_platforms() {
+        let full_assets = vec![
+            make_asset("SmartSchedule_1.2.0_x64-setup.exe.sig"),
+            make_asset("SmartSchedule_1.2.0_x64_en-US.msi"),
+            make_asset("SmartSchedule_1.2.0_x64-setup.exe"),
+            make_asset("SmartSchedule_1.2.0_aarch64.dmg"),
+            make_asset("SmartSchedule_1.2.0_x64.dmg"),
+            make_asset("SmartSchedule_aarch64.app.tar.gz.sig"),
+            make_asset("SmartSchedule_1.2.0_amd64.AppImage.sig"),
+            make_asset("SmartSchedule_1.2.0_amd64.deb"),
+            make_asset("SmartSchedule_1.2.0_amd64.AppImage"),
+            make_asset("SmartSchedule-1.2.0-1.x86_64.rpm"),
+            make_asset("SmartSchedule-android-universal-v1.2.0.apk"),
+            make_asset("SmartSchedule-android-arm64-v1.2.0.apk"),
+        ];
+
+        // Android prefers arm64/aarch64 apk, falls back to any apk
+        assert_eq!(
+            select_release_asset(&full_assets, "android", "aarch64")
+                .unwrap()
+                .name,
+            "SmartSchedule-android-arm64-v1.2.0.apk"
+        );
+        let android_fallback = vec![make_asset("SmartSchedule-universal.apk")];
+        assert_eq!(
+            select_release_asset(&android_fallback, "android", "aarch64")
+                .unwrap()
+                .name,
+            "SmartSchedule-universal.apk"
+        );
+
+        // Windows prefers setup.exe over msi, ignores .sig
+        assert_eq!(
+            select_release_asset(&full_assets, "windows", "x86_64")
+                .unwrap()
+                .name,
+            "SmartSchedule_1.2.0_x64-setup.exe"
+        );
+        let msi_only = vec![make_asset("SmartSchedule_1.2.0_x64.msi")];
+        assert_eq!(
+            select_release_asset(&msi_only, "windows", "x86_64")
+                .unwrap()
+                .name,
+            "SmartSchedule_1.2.0_x64.msi"
+        );
+
+        // macOS matches architecture-specific DMG first, falls back to any DMG
+        assert_eq!(
+            select_release_asset(&full_assets, "macos", "aarch64")
+                .unwrap()
+                .name,
+            "SmartSchedule_1.2.0_aarch64.dmg"
+        );
+        assert_eq!(
+            select_release_asset(&full_assets, "macos", "x86_64")
+                .unwrap()
+                .name,
+            "SmartSchedule_1.2.0_x64.dmg"
+        );
+        let dmg_fallback = vec![make_asset("SmartSchedule_1.2.0.dmg")];
+        assert_eq!(
+            select_release_asset(&dmg_fallback, "macos", "aarch64")
+                .unwrap()
+                .name,
+            "SmartSchedule_1.2.0.dmg"
+        );
+
+        // Linux prefers AppImage > deb > rpm, ignores .sig
+        assert_eq!(
+            select_release_asset(&full_assets, "linux", "x86_64")
+                .unwrap()
+                .name,
+            "SmartSchedule_1.2.0_amd64.AppImage"
+        );
+        let deb_and_rpm = vec![
+            make_asset("SmartSchedule-1.2.0-1.x86_64.rpm"),
+            make_asset("SmartSchedule_1.2.0_amd64.deb"),
+        ];
+        assert_eq!(
+            select_release_asset(&deb_and_rpm, "linux", "x86_64")
+                .unwrap()
+                .name,
+            "SmartSchedule_1.2.0_amd64.deb"
+        );
+        let rpm_only = vec![make_asset("SmartSchedule-1.2.0-1.x86_64.rpm")];
+        assert_eq!(
+            select_release_asset(&rpm_only, "linux", "x86_64")
+                .unwrap()
+                .name,
+            "SmartSchedule-1.2.0-1.x86_64.rpm"
+        );
+
+        // Unknown OS returns None
+        assert!(select_release_asset(&full_assets, "freebsd", "x86_64").is_none());
     }
 }
