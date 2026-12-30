@@ -124,7 +124,7 @@ type StreamRow =
       durationMin: number;
     };
 
-export function MobileAgendaView({
+function MobileAgendaViewImpl({
   day,
   isToday,
   nowMinutes,
@@ -778,3 +778,5 @@ export function MobileAgendaView({
     </div>
   );
 }
+
+export const MobileAgendaView = React.memo(MobileAgendaViewImpl);

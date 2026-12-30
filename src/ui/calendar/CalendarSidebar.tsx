@@ -44,7 +44,7 @@ export interface CalendarSidebarProps {
   embedded?: boolean;
 }
 
-export function CalendarSidebar({
+function CalendarSidebarImpl({
   selectedWeek,
   onSelectWeek,
   hiddenCourseIds,
@@ -461,3 +461,5 @@ export function CalendarSidebar({
     </LiquidGlassSurface>
   );
 }
+
+export const CalendarSidebar = React.memo(CalendarSidebarImpl);

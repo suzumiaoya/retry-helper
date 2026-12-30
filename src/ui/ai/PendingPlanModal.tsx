@@ -358,9 +358,16 @@ export function PendingPlanModal({
   // State for Unified AI Grouped Checkable Confirmation Modal
   // ============================================================================
   const [selectedIndices, setSelectedIndices] = useState<Set<number>>(
-    () => new Set()
+    () =>
+      new Set(pendingAiPlan ? pendingAiPlan.plan.actions.map((_, idx) => idx) : [])
   );
-  const [cancelWholeSemester, setCancelWholeSemester] = useState(false);
+  const [cancelWholeSemester, setCancelWholeSemester] = useState(() =>
+    pendingAiPlan
+      ? pendingAiPlan.plan.actions.some(
+          (a) => a.type === 'cancel_course_slot' && a.scope === 'all_weeks'
+        )
+      : false
+  );
   const [aiApplyError, setAiApplyError] = useState<string | null>(null);
   const lastAiPlanRef = useRef(pendingAiPlan);
 

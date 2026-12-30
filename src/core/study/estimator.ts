@@ -13,7 +13,6 @@ import {
   type CourseGapReport,
   type CourseSlot,
   type FixedEvent,
-  type PeriodItem,
   type Settings,
   type StudyProfile,
   type Task,
@@ -109,24 +108,10 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-/**
- * Resolve start/end minute-of-day for a CourseSlot using the configured period table.
- */
-function resolveCourseSlotMinutes(
-  slot: CourseSlot,
-  periodMap: Map<number, PeriodItem>
-): MinuteInterval | null {
-  const startPeriod = periodMap.get(slot.startPeriod);
-  const endPeriod = periodMap.get(slot.endPeriod);
-  if (!startPeriod || !endPeriod) {
-    return null;
-  }
-  const start = timeStrToMinutes(startPeriod.startTime);
-  const end = timeStrToMinutes(endPeriod.endTime);
-  if (end <= start) {
-    return null;
-  }
-  return { start, end };
+interface PrecomputedCourseSlot {
+  start: number;
+  end: number;
+  weekSet: Set<number>;
 }
 
 /**
@@ -406,42 +391,188 @@ export function computeCourseGapReport(
     ? clamp(constraints.availabilityRatio, 0, 1)
     : DEFAULT_AVAILABILITY_RATIO;
 
-  const periodMap = new Map<number, PeriodItem>();
-  for (const period of settings.periods) {
-    periodMap.set(period.period, period);
+  const totalWindowDays = diffDays(windowStart, examDay);
+  const dayDates: Date[] = new Array<Date>(totalWindowDays + 1);
+  const dayDateStrs: string[] = new Array<string>(totalWindowDays);
+  for (let offset = 0; offset <= totalWindowDays; offset++) {
+    const d = addDays(windowStart, offset);
+    dayDates[offset] = d;
+    if (offset < totalWindowDays) {
+      dayDateStrs[offset] = formatLocalDate(d);
+    }
   }
 
-  // Pre-parse fixed events and other-scheduled blocks once for speed.
-  const parsedEvents = fixedEvents.map((event) => ({
-    event,
-    start: parseLocalDateTime(event.startTime),
-    end: parseLocalDateTime(event.endTime),
-  }));
+  const windowStartMs = dayDates[0].getTime();
+  const examDayMs = dayDates[totalWindowDays].getTime();
+  const termStartDate = parseLocalDateTime(settings.termStartDate);
 
-  const otherScheduledBlocks = blocks
-    .filter((block) => {
-      if (block.status === 'completed') {
-        return false;
+  // Pre-parse period start/end minutes once and pre-index courseSlots by dayOfWeek (1..7).
+  const periodMinutesMap = new Map<number, MinuteInterval>();
+  for (const period of settings.periods) {
+    periodMinutesMap.set(period.period, {
+      start: timeStrToMinutes(period.startTime),
+      end: timeStrToMinutes(period.endTime),
+    });
+  }
+
+  const courseSlotsByDow: PrecomputedCourseSlot[][] = [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+  ];
+  for (const slot of courseSlots) {
+    const startPeriod = periodMinutesMap.get(slot.startPeriod);
+    const endPeriod = periodMinutesMap.get(slot.endPeriod);
+    if (!startPeriod || !endPeriod || endPeriod.end <= startPeriod.start) {
+      continue;
+    }
+    const bucket = courseSlotsByDow[slot.dayOfWeek];
+    if (bucket) {
+      bucket.push({
+        start: startPeriod.start,
+        end: endPeriod.end,
+        weekSet: new Set(slot.weeks),
+      });
+    }
+  }
+
+  // Pre-parse unavailableSlots once outside the day loop (daily / weekly / specific-date).
+  const dailyUnavailable: MinuteInterval[] = [];
+  const weeklyUnavailableByDow: MinuteInterval[][] = [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+  ];
+  const dateUnavailableByDate = new Map<string, MinuteInterval[]>();
+  for (const unavailable of constraints.unavailableSlots) {
+    const start = timeStrToMinutes(unavailable.startTime);
+    const end = timeStrToMinutes(unavailable.endTime);
+    if (end <= start) {
+      continue;
+    }
+    const interval: MinuteInterval = { start, end };
+    if (unavailable.date) {
+      const list = dateUnavailableByDate.get(unavailable.date);
+      if (list) list.push(interval);
+      else dateUnavailableByDate.set(unavailable.date, [interval]);
+    } else if (unavailable.dayOfWeek != null) {
+      const bucket = weeklyUnavailableByDow[unavailable.dayOfWeek];
+      if (bucket) bucket.push(interval);
+    } else {
+      dailyUnavailable.push(interval);
+    }
+  }
+
+  // Pre-parse fixedEvents once outside the day loop and bucket by dateStr.
+  const allDayBusyDates = new Set<string>();
+  const fixedEventsByDate = new Map<string, MinuteInterval[]>();
+  for (const event of fixedEvents) {
+    if (event.allDay) {
+      const startDay = parseLocalDate(event.startTime);
+      const endDay = parseLocalDate(event.endTime);
+      const endExclusive =
+        diffDays(startDay, endDay) === 0 ? addDays(startDay, 1) : endDay;
+      if (
+        endExclusive.getTime() <= startDay.getTime() ||
+        endExclusive.getTime() <= windowStartMs ||
+        startDay.getTime() >= examDayMs
+      ) {
+        continue;
       }
-      const task = taskById.get(block.taskId);
-      const isThisCourseStudyBlock = Boolean(
-        task && task.courseId === course.id && task.source === 'study'
+      const startOffset = Math.max(0, diffDays(windowStart, startDay));
+      const endOffset = Math.min(
+        totalWindowDays,
+        diffDays(windowStart, endExclusive)
       );
-      return !isThisCourseStudyBlock;
-    })
-    .map((block) => ({
-      block,
-      start: parseLocalDateTime(block.startTime),
-      end: parseLocalDateTime(block.endTime),
-    }));
+      for (let d = startOffset; d < endOffset; d++) {
+        allDayBusyDates.add(dayDateStrs[d]);
+      }
+      continue;
+    }
+
+    const start = parseLocalDateTime(event.startTime);
+    const end = parseLocalDateTime(event.endTime);
+    if (
+      end.getTime() <= start.getTime() ||
+      end.getTime() <= windowStartMs ||
+      start.getTime() >= examDayMs
+    ) {
+      continue;
+    }
+    const startOffset = Math.max(0, diffDays(windowStart, start));
+    const endOffset = Math.min(totalWindowDays - 1, diffDays(windowStart, end));
+    for (let d = startOffset; d <= endOffset; d++) {
+      const dayClip = clipDateTimeRangeToDay(
+        start,
+        end,
+        dayDates[d],
+        dayDates[d + 1]
+      );
+      if (dayClip) {
+        const dateStr = dayDateStrs[d];
+        const list = fixedEventsByDate.get(dateStr);
+        if (list) list.push(dayClip);
+        else fixedEventsByDate.set(dateStr, [dayClip]);
+      }
+    }
+  }
+
+  // Pre-bucket other scheduled non-completed blocks by dateStr with pre-parsed day minutes.
+  const otherBlocksByDate = new Map<string, MinuteInterval[]>();
+  for (const block of blocks) {
+    if (block.status === 'completed') {
+      continue;
+    }
+    const task = taskById.get(block.taskId);
+    const isThisCourseStudyBlock = Boolean(
+      task && task.courseId === course.id && task.source === 'study'
+    );
+    if (isThisCourseStudyBlock) {
+      continue;
+    }
+
+    const start = parseLocalDateTime(block.startTime);
+    const end = parseLocalDateTime(block.endTime);
+    if (
+      end.getTime() <= start.getTime() ||
+      end.getTime() <= windowStartMs ||
+      start.getTime() >= examDayMs
+    ) {
+      continue;
+    }
+    const startOffset = Math.max(0, diffDays(windowStart, start));
+    const endOffset = Math.min(totalWindowDays - 1, diffDays(windowStart, end));
+    for (let d = startOffset; d <= endOffset; d++) {
+      const dayClip = clipDateTimeRangeToDay(
+        start,
+        end,
+        dayDates[d],
+        dayDates[d + 1]
+      );
+      if (dayClip) {
+        const dateStr = dayDateStrs[d];
+        const list = otherBlocksByDate.get(dateStr);
+        if (list) list.push(dayClip);
+        else otherBlocksByDate.set(dateStr, [dayClip]);
+      }
+    }
+  }
 
   let rawAvailableMinutes = 0;
-  const totalWindowDays = diffDays(windowStart, examDay);
 
   for (let offset = 0; offset < totalWindowDays; offset++) {
-    const dayDate = addDays(windowStart, offset);
-    const nextDayDate = addDays(dayDate, 1);
-    const dayDateStr = formatLocalDate(dayDate);
+    const dayDate = dayDates[offset];
+    const dayDateStr = dayDateStrs[offset];
     const isToday = isSameLocalDate(dayDate, today);
 
     const effectiveDayStartMin = isToday
@@ -452,22 +583,24 @@ export function computeCourseGapReport(
       continue;
     }
 
+    if (allDayBusyDates.has(dayDateStr)) {
+      continue;
+    }
+
     const dow = getDayOfWeek(dayDate);
-    const weekNumber = getWeekNumberForDate(dayDate, settings.termStartDate);
+    const weekNumber = getWeekNumberForDate(dayDate, termStartDate);
     const busyIntervals: MinuteInterval[] = [];
 
     // 1. Course slots occurring on this day & semester week
-    for (const slot of courseSlots) {
-      if (slot.dayOfWeek !== dow || !slot.weeks.includes(weekNumber)) {
-        continue;
-      }
-      const slotRange = resolveCourseSlotMinutes(slot, periodMap);
-      if (!slotRange) {
+    const dayCourseSlots = courseSlotsByDow[dow];
+    for (let i = 0; i < dayCourseSlots.length; i++) {
+      const slot = dayCourseSlots[i];
+      if (!slot.weekSet.has(weekNumber)) {
         continue;
       }
       const clipped = clipInterval(
-        slotRange.start,
-        slotRange.end,
+        slot.start,
+        slot.end,
         effectiveDayStartMin,
         dailyEndMin
       );
@@ -477,57 +610,28 @@ export function computeCourseGapReport(
     }
 
     // 2. Fixed events overlapping this day
-    for (const { event, start, end } of parsedEvents) {
-      if (event.allDay) {
-        const startDay = parseLocalDate(event.startTime);
-        const endDay = parseLocalDate(event.endTime);
-        const endExclusive =
-          diffDays(startDay, endDay) === 0 ? addDays(startDay, 1) : endDay;
-        if (
-          dayDate.getTime() >= startDay.getTime() &&
-          dayDate.getTime() < endExclusive.getTime()
-        ) {
-          busyIntervals.push({ start: effectiveDayStartMin, end: dailyEndMin });
+    const dayFixedEvents = fixedEventsByDate.get(dayDateStr);
+    if (dayFixedEvents) {
+      for (let i = 0; i < dayFixedEvents.length; i++) {
+        const fe = dayFixedEvents[i];
+        const clipped = clipInterval(
+          fe.start,
+          fe.end,
+          effectiveDayStartMin,
+          dailyEndMin
+        );
+        if (clipped) {
+          busyIntervals.push(clipped);
         }
-        continue;
-      }
-
-      const dayClip = clipDateTimeRangeToDay(start, end, dayDate, nextDayDate);
-      if (!dayClip) {
-        continue;
-      }
-      const clipped = clipInterval(
-        dayClip.start,
-        dayClip.end,
-        effectiveDayStartMin,
-        dailyEndMin
-      );
-      if (clipped) {
-        busyIntervals.push(clipped);
       }
     }
 
     // 3. Unavailable slots matching this day
-    for (const unavailable of constraints.unavailableSlots) {
-      const matchesDate = Boolean(
-        unavailable.date && unavailable.date === dayDateStr
-      );
-      const matchesWeekly =
-        !unavailable.date &&
-        unavailable.dayOfWeek != null &&
-        unavailable.dayOfWeek === dow;
-      const matchesDaily =
-        !unavailable.date && unavailable.dayOfWeek == null;
-
-      if (!matchesDate && !matchesWeekly && !matchesDaily) {
-        continue;
-      }
-
-      const uStart = timeStrToMinutes(unavailable.startTime);
-      const uEnd = timeStrToMinutes(unavailable.endTime);
+    for (let i = 0; i < dailyUnavailable.length; i++) {
+      const u = dailyUnavailable[i];
       const clipped = clipInterval(
-        uStart,
-        uEnd,
+        u.start,
+        u.end,
         effectiveDayStartMin,
         dailyEndMin
       );
@@ -535,12 +639,42 @@ export function computeCourseGapReport(
         busyIntervals.push(clipped);
       }
     }
+    const dowUnavailable = weeklyUnavailableByDow[dow];
+    for (let i = 0; i < dowUnavailable.length; i++) {
+      const u = dowUnavailable[i];
+      const clipped = clipInterval(
+        u.start,
+        u.end,
+        effectiveDayStartMin,
+        dailyEndMin
+      );
+      if (clipped) {
+        busyIntervals.push(clipped);
+      }
+    }
+    const dateUnavailable = dateUnavailableByDate.get(dayDateStr);
+    if (dateUnavailable) {
+      for (let i = 0; i < dateUnavailable.length; i++) {
+        const u = dateUnavailable[i];
+        const clipped = clipInterval(
+          u.start,
+          u.end,
+          effectiveDayStartMin,
+          dailyEndMin
+        );
+        if (clipped) {
+          busyIntervals.push(clipped);
+        }
+      }
+    }
 
-    const mergedBusy = mergeIntervals(busyIntervals);
-    const busyMinutes = mergedBusy.reduce(
-      (sum, item) => sum + (item.end - item.start),
-      0
-    );
+    let busyMinutes = 0;
+    if (busyIntervals.length > 0) {
+      const mergedBusy = mergeIntervals(busyIntervals);
+      for (let i = 0; i < mergedBusy.length; i++) {
+        busyMinutes += mergedBusy[i].end - mergedBusy[i].start;
+      }
+    }
     const dayFreeMinutes = Math.max(
       0,
       dailyEndMin - effectiveDayStartMin - busyMinutes
@@ -549,26 +683,29 @@ export function computeCourseGapReport(
     const usableCap = Math.min(dayFreeMinutes, effectiveMaxDailyMinutes);
 
     // 4. Other scheduled non-completed blocks (non-study tasks + other courses' study blocks)
-    const otherBlockIntervals: MinuteInterval[] = [];
-    for (const { start, end } of otherScheduledBlocks) {
-      const dayClip = clipDateTimeRangeToDay(start, end, dayDate, nextDayDate);
-      if (!dayClip) {
-        continue;
+    let dayOtherScheduledMinutes = 0;
+    const dayOtherBlocks = otherBlocksByDate.get(dayDateStr);
+    if (dayOtherBlocks && dayOtherBlocks.length > 0) {
+      const otherBlockIntervals: MinuteInterval[] = [];
+      for (let i = 0; i < dayOtherBlocks.length; i++) {
+        const item = dayOtherBlocks[i];
+        const clipped = clipInterval(
+          item.start,
+          item.end,
+          effectiveDayStartMin,
+          dailyEndMin
+        );
+        if (clipped) {
+          otherBlockIntervals.push(clipped);
+        }
       }
-      const clipped = clipInterval(
-        dayClip.start,
-        dayClip.end,
-        effectiveDayStartMin,
-        dailyEndMin
-      );
-      if (clipped) {
-        otherBlockIntervals.push(clipped);
+      if (otherBlockIntervals.length > 0) {
+        const mergedOther = mergeIntervals(otherBlockIntervals);
+        for (let i = 0; i < mergedOther.length; i++) {
+          dayOtherScheduledMinutes += mergedOther[i].end - mergedOther[i].start;
+        }
       }
     }
-    const dayOtherScheduledMinutes = mergeIntervals(otherBlockIntervals).reduce(
-      (sum, item) => sum + (item.end - item.start),
-      0
-    );
 
     const dayAvailable = Math.max(0, usableCap - dayOtherScheduledMinutes);
     rawAvailableMinutes += dayAvailable;
