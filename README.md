@@ -2,12 +2,12 @@
 
 <p align="center">
   <a href="https://github.com/suzumiaoya/retry-helper/releases">
-    <img src="https://img.shields.io/badge/release-v1.1.0-007AFF?style=flat-square" alt="Release v1.1.0" />
+    <img src="https://img.shields.io/badge/release-v1.1.1-007AFF?style=flat-square" alt="Release v1.1.1" />
   </a>
   <img src="https://img.shields.io/badge/React-18.3-61DAFB?style=flat-square&logo=react&logoColor=111111" alt="React 18" />
   <img src="https://img.shields.io/badge/TypeScript-5.7_Strict-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript 5.7" />
   <img src="https://img.shields.io/badge/Tauri-v2_%2B_Rust-FFC131?style=flat-square&logo=tauri&logoColor=111111" alt="Tauri v2" />
-  <img src="https://img.shields.io/badge/Vitest-72%2F72_passed-6E9F18?style=flat-square&logo=vitest&logoColor=white" alt="Vitest 72 Tests" />
+  <img src="https://img.shields.io/badge/Vitest-83%2F83_passed-6E9F18?style=flat-square&logo=vitest&logoColor=white" alt="Vitest 83 Tests" />
   <img src="https://img.shields.io/badge/Platform-Web%20%7C%20PWA%20%7C%20Android%20%7C%20Win%20%7C%20macOS%20%7C%20Linux-5856D6?style=flat-square" alt="Cross-Platform" />
 </p>
 
@@ -20,10 +20,12 @@
 
 ---
 
-## ✨ v1.1.0 核心亮点
+## ✨ v1.1 核心亮点
 
-| 升级维度 | v1.1.0 关键特性 |
+| 升级维度 | v1.1 关键特性 |
 |---|---|
+| **零依赖 Excel（`.xlsx` / `.xls`）课表导入（v1.1.1 新增）** | 内置纯 TypeScript 本地解析器（支持标准 OOXML `.xlsx`、教务系统 HTML 表格 `.xls` 与 SpreadsheetML XML `.xls`）：2D 占用矩阵精准还原跨节合并（含 4 节连堂实验）、自动合并同格分散周次、自动过滤 `停课` 记录并忽略学号/姓名等个人隐私行，同时支持识别附带的多校区作息时间表一键同步。 |
+| **前端分包与核心引擎性能优化（v1.1.1 新增）** | 非首屏视图/弹窗与 AI 引擎按需懒加载 + `vendor` 长期缓存拆分（主入口 JS 体积降幅 **55%**，`679.8 KB → 300.0 KB`）、Inter 字体子集精简（`-85%`）、`localStorage` 180ms 防抖批处理与页面退出同步落盘、日历拖拽阈值延迟与按日定向校验（500 次随机拖拽校验提速 **14.4×**）。 |
 | **统一多模态 AI Copilot（`⌘K` / `Ctrl+K`）** | 取消旧版多模式切换，升级为 **「一框多意图」** 指令面板：支持自然语言、整段班群/教务通知及 `Ctrl+V` 粘贴/上传截图（前端 Canvas 自动压缩至最长边 `≤ 1280px` JPEG）。关键信息缺失时自动触发 **多轮追问澄清**（1–3 个精准问题并暂存草稿），就绪后进入 **5 大分组可勾选原子确认弹窗**。 |
 | **桌面 `284px` 可折叠双栏工作台 & 底缘视野释放** | 移除遮挡日历底缘的底部浮栏，顶栏采用三岛悬浮设计（左岛周次与侧栏开关、中岛弹簧液态导航、右岛 `AI ⌘K` + 排程 + 撤销 + `···`）；左侧 **`284px` 可折叠双栏工作台** 内置「**待排任务**（快建/逾期一键顺延 3 天/直触排程） / **日历与课程**（6×7 迷你月历 + 课程显隐过滤）」双模切换及底部「本周负载概览」，平板（`768–1023px`）自动收进右侧抽屉。 |
 | **手机端精简 4 控件顶栏 + 1–20 周选择器 + 今日焦点 Agenda** | 移动端（`< 768px`）顶栏精简为 4 个大触控目标（`第X周 ▾` 弹出 1–20 周 5×4 快捷网格、`今` 一键回今日、`排程` 主按钮、`···` 更多菜单）；日历默认进入 **「今日焦点卡片流 Agenda」**——顶部动态英雄焦点卡（进行中倒计时打卡 / 下一项倒计时 / 今日收官）、按时序混排的课程/事件/排程块（支持行内快捷打卡）与 `≥ 90 分钟` 空闲空档快捷安排条，并可一键切换至单日时间轴或周视图。 |
@@ -124,9 +126,9 @@ SmartSchedule 将大模型定位为 **「受控语义前端」** 而非黑盒排
 
 | 平台 | 分发形式 / 安装包 | 安装说明与原生能力 |
 |---|---|---|
-| **Web 在线版 / 离线包** | [在线直开](https://smart-schedule-3dh.pages.dev) · `SmartSchedule-web-v1.1.0.zip` | 浏览器打开即用，纯本机 `localStorage` 存储；离线 zip 解压后可通过任意静态服务器托管 |
+| **Web 在线版 / 离线包** | [在线直开](https://smart-schedule-3dh.pages.dev) · `SmartSchedule-web-v1.1.1.zip` | 浏览器打开即用，纯本机 `localStorage` 存储；离线 zip 解压后可通过任意静态服务器托管 |
 | **iOS / iPadOS（PWA）** | Safari「分享 → 添加到主屏幕」 | 受苹果开发者签名账号限制，推荐通过 Safari 安装为独立全屏 PWA；内置 Service Worker 离线外壳缓存与 `safe-area-inset` 安全区适配 |
-| **Android 手机端** | `SmartSchedule-android-arm64-v1.1.0.apk` | 从 [GitHub Releases](https://github.com/suzumiaoya/retry-helper/releases) 下载安装。采用 **持久化固定 Release Keystore 签名（证书指纹 `SHA-256: 03b480f3...96b76c75`）**，跨版本升级可直接覆盖安装且本地数据不丢失；具备 `WindowInsetsCompat` 边到边安全区适配、本地原子文件存储与 Rust 免 CORS 大模型代理 |
+| **Android 手机端** | `SmartSchedule-android-arm64-v1.1.1.apk` | 从 [GitHub Releases](https://github.com/suzumiaoya/retry-helper/releases) 下载安装。采用 **持久化固定 Release Keystore 签名（证书指纹 `SHA-256: 03b480f3...96b76c75`）**，跨版本升级可直接覆盖安装且本地数据不丢失；具备 `WindowInsetsCompat` 边到边安全区适配、本地原子文件存储与 Rust 免 CORS 大模型代理 |
 | **Windows 桌面端** | x64 NSIS (`.exe`) / `.msi` | 默认当前用户安装、中文安装向导、自动检测 WebView2 运行时；内置 Rust 原子写入（含 Windows NTFS 文件锁重试兜底） |
 | **macOS 桌面端** | Apple Silicon (`aarch64` `.dmg`) & Intel (`x86_64` `.dmg`) | 支持 macOS 10.15 及以上版本；原生打开本地数据目录与无 CORS 大模型代理 |
 | **Linux 桌面端** | x64 `.deb` / `.AppImage` / `.rpm` | 适配 Ubuntu / Debian / Fedora 等主流发行版 |
@@ -137,9 +139,10 @@ SmartSchedule 将大模型定位为 **「受控语义前端」** 而非黑盒排
 
 ## 🧭 核心功能全景
 
-- **三通道课表接入（零教务爬虫）**
-  - **WakeUp CSV 模板（主通道）**：支持连续周、单双周、中文顿号多段周次；异常行保留原文进入待确认清单，绝不静默丢课。
-  - **WakeUp ICS 日历（次通道）**：支持 `RRULE` 重复规则解析、本地时区换算与 `±10 分钟` 节次智能吸附。
+- **四通道课表接入（零教务爬虫）**
+  - **WakeUp ICS 日历（推荐）**：支持 `RRULE` 重复规则解析、本地时区换算与 `±10 分钟` 节次智能吸附。
+  - **Excel（`.xlsx` / `.xls`）本地解析**：纯 TypeScript 零依赖支持 OOXML `.xlsx`、教务系统 HTML 表格 `.xls` 与 SpreadsheetML `.xls`，自动还原跨节合并单元格、合并同格分散周次、过滤 `停课` 记录、忽略个人学号信息，并支持同步附带作息时间表。
+  - **WakeUp CSV 模板**：支持连续周、单双周、中文顿号多段周次；异常行保留原文进入待确认清单，绝不静默丢课。
   - **手动维护（兜底）**：支持课程增删改合并，以及调课 / 停课 / 补课 / 考试 / 个人占位固定事件管理。
 - **纯确定性规则求解器（硬约束 0 违反）**
   - 独立硬约束校验器覆盖 15 类违规码（不重叠、不占课/固定事件/不可用时段、不晚于截止、符合单块上下限与每日可用上限、块间休息、时段偏好、不排入过去时间等），写入前全量校验、写入后二次复检。
@@ -247,8 +250,8 @@ npx @tauri-apps/cli@^2 android build --apk --target aarch64
 发布新版本标签示例：
 
 ```bash
-git tag v1.1.0
-git push origin v1.1.0
+git tag v1.1.1
+git push origin v1.1.1
 ```
 
 ---

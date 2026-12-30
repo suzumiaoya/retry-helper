@@ -1,6 +1,6 @@
 [package]
 name = "smart-schedule"
-version = "1.1.0"
+version = "1.1.1"
 description = "智能课程日程与学习规划系统"
 authors = ["SmartSchedule Team"]
 edition = "2021"
