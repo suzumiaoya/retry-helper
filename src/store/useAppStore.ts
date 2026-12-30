@@ -61,7 +61,6 @@ import {
   timeStrToMinutes,
 } from '../core/dateUtils';
 import { createDemoState } from '../core/demo/demoData';
-import { matchReplayResponse } from '../core/demo/replayLibrary';
 import {
   findConflictingBlockIds,
   findLockedConflictingBlockIds,
@@ -87,7 +86,6 @@ import {
   generateStudyTasksForCourse,
   type GenerateStudyTasksResult,
 } from '../core/study/planGenerator';
-import { callLlm } from '../services/llm';
 import {
   clearAllStorage,
   clearLlmApiKey,
@@ -99,6 +97,24 @@ import {
   saveAppState,
   saveLlmConfig,
 } from '../services/storage';
+
+let aiModulesPromise: Promise<{
+  callLlm: typeof import('../services/llm').callLlm;
+  matchReplayResponse: typeof import('../core/demo/replayLibrary').matchReplayResponse;
+}> | null = null;
+
+function loadAiModules() {
+  if (!aiModulesPromise) {
+    aiModulesPromise = Promise.all([
+      import('../services/llm'),
+      import('../core/demo/replayLibrary'),
+    ]).then(([llmMod, replayMod]) => ({
+      callLlm: llmMod.callLlm,
+      matchReplayResponse: replayMod.matchReplayResponse,
+    }));
+  }
+  return aiModulesPromise;
+}
 
 const MAX_SNAPSHOTS = 10;
 const MAX_EDIT_LOGS = 500;
@@ -274,15 +290,24 @@ function syncTasksWithBlocks(tasks: Task[], blocks: Block[]): Task[] {
     };
   });
 
-  // Pass 2: container parent tasks (Q9)
+  // Pass 2: container parent tasks (Q9) — pre-grouped by parentTaskId in O(T)
+  const childrenByParentId = new Map<string, Task[]>();
+  for (const child of updated) {
+    if (!child.parentTaskId || child.status === 'abandoned') continue;
+    const list = childrenByParentId.get(child.parentTaskId);
+    if (list) {
+      list.push(child);
+    } else {
+      childrenByParentId.set(child.parentTaskId, [child]);
+    }
+  }
+
   return updated.map((task) => {
     if (!task.isContainer || task.status === 'abandoned') {
       return task;
     }
-    const children = updated.filter(
-      (child) => child.parentTaskId === task.id && child.status !== 'abandoned'
-    );
-    if (children.length === 0) {
+    const children = childrenByParentId.get(task.id);
+    if (!children || children.length === 0) {
       return task;
     }
 
@@ -1327,7 +1352,15 @@ function stageUnifiedActions(
 const initialBootstrap = readInitialWebState();
 
 export const useAppStore = create<AppStore>((set, get) => {
-  const persistCurrentAppState = () => {
+  let persistTimer: ReturnType<typeof setTimeout> | null = null;
+  let persistDirty = false;
+
+  const commitPersistNow = () => {
+    persistDirty = false;
+    if (persistTimer !== null) {
+      clearTimeout(persistTimer);
+      persistTimer = null;
+    }
     const appState = extractAppState(get());
     void saveAppState(appState).then((res) => {
       if (!res.ok) {
@@ -1338,6 +1371,48 @@ export const useAppStore = create<AppStore>((set, get) => {
         set({ storageQuotaWarning: null });
       }
     });
+  };
+
+  const cancelPendingPersist = () => {
+    persistDirty = false;
+    if (persistTimer !== null) {
+      clearTimeout(persistTimer);
+      persistTimer = null;
+    }
+  };
+
+  const flushPendingPersist = () => {
+    if (persistDirty) {
+      commitPersistNow();
+    }
+  };
+
+  if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+    window.addEventListener('pagehide', flushPendingPersist);
+    window.addEventListener('beforeunload', flushPendingPersist);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') {
+        flushPendingPersist();
+      }
+    });
+  }
+
+  const persistCurrentAppState = (immediate = false) => {
+    // Keep Node/Vitest persistence immediate and deterministic
+    if (immediate || typeof window === 'undefined') {
+      commitPersistNow();
+      return;
+    }
+    persistDirty = true;
+    if (persistTimer !== null) {
+      clearTimeout(persistTimer);
+    }
+    persistTimer = setTimeout(() => {
+      persistTimer = null;
+      if (persistDirty) {
+        commitPersistNow();
+      }
+    }, 180);
   };
 
   return {
@@ -2926,8 +3001,9 @@ export const useAppStore = create<AppStore>((set, get) => {
     // ------------------------------------------------------------------------
     // M3: AI Semantic Layer
     // ------------------------------------------------------------------------
-    aiParseTask: (text, now) => {
+    aiParseTask: async (text, now) => {
       const state = get();
+      const { callLlm, matchReplayResponse } = await loadAiModules();
       return callLlm<ParsedTaskDraft>({
         feature: 'parse_task',
         userInput: text,
@@ -2943,8 +3019,9 @@ export const useAppStore = create<AppStore>((set, get) => {
       });
     },
 
-    aiSplitTask: (task, now) => {
+    aiSplitTask: async (task, now) => {
       const state = get();
+      const { callLlm, matchReplayResponse } = await loadAiModules();
       return callLlm<TaskSplitSuggestion>({
         feature: 'split_task',
         userInput: JSON.stringify({
@@ -2964,8 +3041,9 @@ export const useAppStore = create<AppStore>((set, get) => {
       });
     },
 
-    requestAiAdjustment: (userInput, options) => {
+    requestAiAdjustment: async (userInput, options) => {
       const state = get();
+      const { callLlm, matchReplayResponse } = await loadAiModules();
       return callLlm<AdjustmentPlan>({
         feature: 'parse_adjustment',
         userInput,
@@ -3392,6 +3470,7 @@ export const useAppStore = create<AppStore>((set, get) => {
     },
 
     resetAllData: async () => {
+      cancelPendingPersist();
       await clearAllStorage();
       set({
         ...createEmptyAppState(),

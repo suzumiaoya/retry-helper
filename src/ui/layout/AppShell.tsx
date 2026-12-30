@@ -1,4 +1,13 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   AlertTriangle,
   BookOpen,
@@ -30,7 +39,6 @@ import {
 } from '@/core/dateUtils';
 import { useAppStore } from '@/store/useAppStore';
 import { AiAdjustmentBar } from '@/ui/ai/AiAdjustmentBar';
-import { PendingPlanModal } from '@/ui/ai/PendingPlanModal';
 import { CalendarSidebar } from '@/ui/calendar/CalendarSidebar';
 import { WeekCalendarView } from '@/ui/calendar/WeekCalendarView';
 import {
@@ -49,13 +57,58 @@ import {
   stepSpring,
 } from '@/ui/components/springPhysics';
 import { WebGLLiquidGlassCanvas } from '@/ui/components/WebGLLiquidGlassCanvas';
-import { ImportWizardModal } from '@/ui/import/ImportWizardModal';
-import { ConstraintsDrawer } from '@/ui/settings/ConstraintsDrawer';
-import { SettingsView, type SettingsSection } from '@/ui/settings/SettingsView';
-import { StudyCardsView } from '@/ui/study/StudyCardsView';
-import { TaskPanel } from '@/ui/tasks/TaskPanel';
+import type { SettingsSection } from '@/ui/settings/SettingsView';
+
+const loadPendingPlanModal = () =>
+  import('@/ui/ai/PendingPlanModal').then((m) => ({
+    default: m.PendingPlanModal,
+  }));
+const loadImportWizardModal = () =>
+  import('@/ui/import/ImportWizardModal').then((m) => ({
+    default: m.ImportWizardModal,
+  }));
+const loadConstraintsDrawer = () =>
+  import('@/ui/settings/ConstraintsDrawer').then((m) => ({
+    default: m.ConstraintsDrawer,
+  }));
+const loadSettingsView = () =>
+  import('@/ui/settings/SettingsView').then((m) => ({
+    default: m.SettingsView,
+  }));
+const loadStudyCardsView = () =>
+  import('@/ui/study/StudyCardsView').then((m) => ({
+    default: m.StudyCardsView,
+  }));
+const loadTaskPanel = () =>
+  import('@/ui/tasks/TaskPanel').then((m) => ({
+    default: m.TaskPanel,
+  }));
+
+const PendingPlanModal = lazy(loadPendingPlanModal);
+const ImportWizardModal = lazy(loadImportWizardModal);
+const ConstraintsDrawer = lazy(loadConstraintsDrawer);
+const SettingsView = lazy(loadSettingsView);
+const StudyCardsView = lazy(loadStudyCardsView);
+const TaskPanel = lazy(loadTaskPanel);
 
 type ActiveTab = 'calendar' | 'tasks' | 'study' | 'settings';
+
+function prefetchTabChunk(tab: ActiveTab): void {
+  if (tab === 'tasks') void loadTaskPanel();
+  else if (tab === 'study') void loadStudyCardsView();
+  else if (tab === 'settings') void loadSettingsView();
+}
+
+function TabLoadingFallback(): React.JSX.Element {
+  return (
+    <div className="flex min-h-[240px] w-full items-center justify-center py-16">
+      <div className="lg-tile flex items-center gap-2.5 rounded-full px-4 py-2 text-xs font-medium lg-text-secondary">
+        <span className="h-2 w-2 animate-pulse rounded-full bg-[#007AFF] dark:bg-[#0A84FF]" />
+        <span>加载视图中…</span>
+      </div>
+    </div>
+  );
+}
 
 const TAB_ORDER: readonly ActiveTab[] = ['calendar', 'tasks', 'study', 'settings'];
 
@@ -68,6 +121,7 @@ export function AppShell() {
   const tasks = useAppStore((s) => s.tasks);
   const snapshots = useAppStore((s) => s.snapshots);
   const pendingPlan = useAppStore((s) => s.pendingPlan);
+  const hasPendingAiPlan = useAppStore((s) => s.pendingAiPlan !== null);
   const llmConfig = useAppStore((s) => s.llmConfig);
   const uiPreferences = useAppStore((s) => s.uiPreferences);
   const corruptBackupRaw = useAppStore((s) => s.corruptBackupRaw);
@@ -129,21 +183,32 @@ export function AppShell() {
   );
   const [hiddenCourseIds, setHiddenCourseIds] = useState<string[]>([]);
 
-  const handleToggleCourseVisibility = (courseId: string) => {
+  const handleToggleCourseVisibility = useCallback((courseId: string) => {
     setHiddenCourseIds((prev) =>
       prev.includes(courseId)
         ? prev.filter((id) => id !== courseId)
         : [...prev, courseId],
     );
-  };
+  }, []);
 
-  const handleToggleWorkbenchSidebar = () => {
+  const handleResetCourseVisibility = useCallback(() => {
+    setHiddenCourseIds([]);
+  }, []);
+
+  const handleOpenImport = useCallback(() => setImportOpen(true), []);
+  const handleCloseImport = useCallback(() => setImportOpen(false), []);
+  const handleOpenConstraints = useCallback(() => setConstraintsOpen(true), []);
+  const handleCloseConstraints = useCallback(() => setConstraintsOpen(false), []);
+  const handleOpenTasksDrawer = useCallback(() => setTaskDrawerOpen(true), []);
+  const handleNavigateToCalendar = useCallback(() => setActiveTab('calendar'), [setActiveTab]);
+
+  const handleToggleWorkbenchSidebar = useCallback(() => {
     if (typeof window !== 'undefined' && window.innerWidth < 1024) {
       setTabletSidebarOpen((v) => !v);
       return;
     }
     setSidebarOpen((v) => !v);
-  };
+  }, []);
 
   const desktopMoreMenuRef = useRef<HTMLDivElement>(null);
   const mobileMoreMenuRef = useRef<HTMLDivElement>(null);
@@ -399,7 +464,7 @@ export function AppShell() {
     };
   }, []);
 
-  const handlePlanButtonClick = () => {
+  const handlePlanButtonClick = useCallback(() => {
     if (pendingPlan) {
       if (activeTab !== 'calendar') {
         setActiveTab('calendar');
@@ -429,7 +494,7 @@ export function AppShell() {
     } else {
       toast.success('排程方案已生成，请核对后确认生效');
     }
-  };
+  }, [activeTab, generatePlan, pendingPlan, setActiveTab, tasks]);
 
   const handleFullWeekReschedule = () => {
     setMoreMenuOpen(false);
@@ -550,6 +615,8 @@ export function AppShell() {
       <button
         type="button"
         role="menuitem"
+        onMouseEnter={() => void loadImportWizardModal()}
+        onFocus={() => void loadImportWizardModal()}
         onClick={() => {
           setMoreMenuOpen(false);
           setImportOpen(true);
@@ -560,12 +627,14 @@ export function AppShell() {
           <Import className="h-4 w-4 text-[#007AFF] dark:text-[#0A84FF]" />
           <span>导入课表</span>
         </span>
-        <span className="text-[11px] lg-text-muted">ICS / CSV</span>
+        <span className="text-[11px] lg-text-muted">ICS / Excel / CSV</span>
       </button>
 
       <button
         type="button"
         role="menuitem"
+        onMouseEnter={() => void loadConstraintsDrawer()}
+        onFocus={() => void loadConstraintsDrawer()}
         onClick={() => {
           setMoreMenuOpen(false);
           setConstraintsOpen(true);
@@ -1049,6 +1118,8 @@ export function AppShell() {
                     }}
                     type="button"
                     aria-current={active ? 'page' : undefined}
+                    onMouseEnter={() => prefetchTabChunk(item.id)}
+                    onFocus={() => prefetchTabChunk(item.id)}
                     onClick={() => setActiveTab(item.id)}
                     className={`relative z-10 flex h-full cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-[13px] transition-colors duration-150 sm:px-4 ${
                       active
@@ -1236,8 +1307,8 @@ export function AppShell() {
                 onSelectWeek={setSelectedWeek}
                 hiddenCourseIds={hiddenCourseIds}
                 onToggleCourseVisibility={handleToggleCourseVisibility}
-                onResetCourseVisibility={() => setHiddenCourseIds([])}
-                onOpenTasksDrawer={() => setTaskDrawerOpen(true)}
+                onResetCourseVisibility={handleResetCourseVisibility}
+                onOpenTasksDrawer={handleOpenTasksDrawer}
                 onTriggerSchedule={handlePlanButtonClick}
               />
             )}
@@ -1245,9 +1316,9 @@ export function AppShell() {
             <WeekCalendarView
               selectedWeek={selectedWeek}
               onChangeWeek={setSelectedWeek}
-              onOpenImport={() => setImportOpen(true)}
-              onOpenConstraints={() => setConstraintsOpen(true)}
-              onOpenTasksDrawer={() => setTaskDrawerOpen(true)}
+              onOpenImport={handleOpenImport}
+              onOpenConstraints={handleOpenConstraints}
+              onOpenTasksDrawer={handleOpenTasksDrawer}
               sidebarOpen={sidebarOpen}
               hiddenCourseIds={hiddenCourseIds}
             />
@@ -1260,7 +1331,9 @@ export function AppShell() {
             className={`lg-mobile-tab-content mx-auto flex w-full max-w-[1680px] flex-col px-3 sm:px-6 md:pt-[76px] md:pb-12 ${tabEnterClass}`}
           >
             <div className="mx-auto w-full max-w-[1200px]">
-              <TaskPanel onNavigateToCalendar={() => setActiveTab('calendar')} />
+              <Suspense fallback={<TabLoadingFallback />}>
+                <TaskPanel onNavigateToCalendar={handleNavigateToCalendar} />
+              </Suspense>
             </div>
           </div>
         )}
@@ -1270,7 +1343,9 @@ export function AppShell() {
             key="study"
             className={`lg-mobile-tab-content mx-auto flex w-full max-w-[1680px] flex-col px-3 sm:px-6 md:pt-[76px] md:pb-12 ${tabEnterClass}`}
           >
-            <StudyCardsView onNavigateToCalendar={() => setActiveTab('calendar')} />
+            <Suspense fallback={<TabLoadingFallback />}>
+              <StudyCardsView onNavigateToCalendar={handleNavigateToCalendar} />
+            </Suspense>
           </div>
         )}
 
@@ -1279,7 +1354,9 @@ export function AppShell() {
             key="settings"
             className={`lg-mobile-tab-content mx-auto flex w-full max-w-[1680px] flex-col px-3 sm:px-6 md:pt-[76px] md:pb-12 ${tabEnterClass}`}
           >
-            <SettingsView requestedSection={requestedSettingsSection} />
+            <Suspense fallback={<TabLoadingFallback />}>
+              <SettingsView requestedSection={requestedSettingsSection} />
+            </Suspense>
           </div>
         )}
       </main>
@@ -1353,25 +1430,27 @@ export function AppShell() {
         title="工作台侧栏"
         subtitle="待排任务队列、迷你月历与课程显示过滤"
       >
-        <CalendarSidebar
-          embedded
-          selectedWeek={selectedWeek}
-          onSelectWeek={(w) => {
-            setSelectedWeek(w);
-            setTabletSidebarOpen(false);
-          }}
-          hiddenCourseIds={hiddenCourseIds}
-          onToggleCourseVisibility={handleToggleCourseVisibility}
-          onResetCourseVisibility={() => setHiddenCourseIds([])}
-          onOpenTasksDrawer={() => {
-            setTabletSidebarOpen(false);
-            setTaskDrawerOpen(true);
-          }}
-          onTriggerSchedule={() => {
-            setTabletSidebarOpen(false);
-            handlePlanButtonClick();
-          }}
-        />
+        {tabletSidebarOpen && (
+          <CalendarSidebar
+            embedded
+            selectedWeek={selectedWeek}
+            onSelectWeek={(w) => {
+              setSelectedWeek(w);
+              setTabletSidebarOpen(false);
+            }}
+            hiddenCourseIds={hiddenCourseIds}
+            onToggleCourseVisibility={handleToggleCourseVisibility}
+            onResetCourseVisibility={handleResetCourseVisibility}
+            onOpenTasksDrawer={() => {
+              setTabletSidebarOpen(false);
+              setTaskDrawerOpen(true);
+            }}
+            onTriggerSchedule={() => {
+              setTabletSidebarOpen(false);
+              handlePlanButtonClick();
+            }}
+          />
+        )}
       </GlassDrawer>
 
       {/* Spacious On-Demand Task Drawer (440px) */}
@@ -1383,29 +1462,45 @@ export function AppShell() {
         title="任务池"
         subtitle="快速新建任务、AI 拆解或查看待排与已延期事项"
       >
-        <TaskPanel
-          compact
-          onNavigateToCalendar={() => {
-            setTaskDrawerOpen(false);
-            setActiveTab('calendar');
-          }}
-        />
+        {taskDrawerOpen && (
+          <Suspense fallback={<TabLoadingFallback />}>
+            <TaskPanel
+              compact
+              onNavigateToCalendar={() => {
+                setTaskDrawerOpen(false);
+                setActiveTab('calendar');
+              }}
+            />
+          </Suspense>
+        )}
       </GlassDrawer>
 
       {/* Global Overlays */}
       <AiAdjustmentBar
-        onApplied={() => setActiveTab('calendar')}
+        onApplied={handleNavigateToCalendar}
         hideMobileFab={activeTab === 'study' || activeTab === 'settings'}
       />
-      <PendingPlanModal onOpenConstraints={() => setConstraintsOpen(true)} />
-      <ImportWizardModal
-        open={importOpen}
-        onClose={() => setImportOpen(false)}
-      />
-      <ConstraintsDrawer
-        open={constraintsOpen}
-        onClose={() => setConstraintsOpen(false)}
-      />
+      {(pendingPlan !== null || hasPendingAiPlan) && (
+        <Suspense fallback={null}>
+          <PendingPlanModal onOpenConstraints={handleOpenConstraints} />
+        </Suspense>
+      )}
+      {importOpen && (
+        <Suspense fallback={null}>
+          <ImportWizardModal
+            open={importOpen}
+            onClose={handleCloseImport}
+          />
+        </Suspense>
+      )}
+      {constraintsOpen && (
+        <Suspense fallback={null}>
+          <ConstraintsDrawer
+            open={constraintsOpen}
+            onClose={handleCloseConstraints}
+          />
+        </Suspense>
+      )}
       <ConfirmDialog
         open={demoConfirmOpen}
         onClose={() => setDemoConfirmOpen(false)}

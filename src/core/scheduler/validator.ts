@@ -5,7 +5,6 @@
 
 import {
   addDays,
-  combineDateAndTime,
   diffDays,
   formatLocalDate,
   getDayOfWeek,
@@ -13,7 +12,6 @@ import {
   isSameLocalDate,
   minutesBetween,
   overlaps,
-  parseLocalDate,
   parseLocalDateTime,
   timeStrToMinutes,
 } from '../dateUtils';
@@ -104,6 +102,138 @@ export function getEffectiveMaxDailyMinutes(constraints: Constraints): number {
   return Math.max(0, Math.floor(raw + 1e-9));
 }
 
+function dateAtMinutes(day: Date, totalMinutes: number): Date {
+  if (totalMinutes === FULL_DAY_MIN) {
+    return new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1, 0, 0, 0, 0);
+  }
+  return new Date(
+    day.getFullYear(),
+    day.getMonth(),
+    day.getDate(),
+    Math.floor(totalMinutes / 60),
+    totalMinutes % 60,
+    0,
+    0
+  );
+}
+
+function getIntervalLastDay(start: Date, end: Date): Date {
+  const startDay = startOfLocalDay(start);
+  const endDay = startOfLocalDay(end);
+  if (end.getTime() === endDay.getTime() && endDay.getTime() > startDay.getTime()) {
+    return addDays(endDay, -1);
+  }
+  return endDay;
+}
+
+function tryExtractLocalDatePrefix(dtStr: string): string | null {
+  const len = dtStr.length;
+  if (len < 10) return null;
+  if (dtStr.charCodeAt(4) !== 45 || dtStr.charCodeAt(7) !== 45) return null;
+  if (len > 10) {
+    const sep = dtStr.charCodeAt(10);
+    if (sep !== 84 && sep !== 32) return null; // 'T' or ' '
+    const last = dtStr.charCodeAt(len - 1);
+    if (last === 90 || last === 122) return null; // 'Z' or 'z'
+    if (dtStr.indexOf('+', 10) !== -1 || dtStr.indexOf('-', 10) !== -1) return null;
+  }
+  return dtStr.slice(0, 10);
+}
+
+function bucketIntervalsByDate<T extends { start: Date; end: Date }>(
+  intervals: T[],
+  clipStartDay?: Date,
+  clipEndDay?: Date
+): Map<string, T[]> {
+  const buckets = new Map<string, T[]>();
+  const clipStartMs = clipStartDay ? clipStartDay.getTime() : -Infinity;
+  const clipEndMs = clipEndDay ? clipEndDay.getTime() : Infinity;
+
+  for (let i = 0; i < intervals.length; i++) {
+    const item = intervals[i];
+    let firstDay = startOfLocalDay(item.start);
+    let lastDay = getIntervalLastDay(item.start, item.end);
+
+    if (lastDay.getTime() < clipStartMs || firstDay.getTime() > clipEndMs) {
+      continue;
+    }
+    if (clipStartDay && firstDay.getTime() < clipStartMs) {
+      firstDay = clipStartDay;
+    }
+    if (clipEndDay && lastDay.getTime() > clipEndMs) {
+      lastDay = clipEndDay;
+    }
+
+    const spanDays = diffDays(firstDay, lastDay);
+    if (spanDays === 0) {
+      const key = formatLocalDate(firstDay);
+      const list = buckets.get(key);
+      if (list) list.push(item);
+      else buckets.set(key, [item]);
+    } else {
+      for (let offset = 0; offset <= spanDays; offset++) {
+        const key = formatLocalDate(addDays(firstDay, offset));
+        const list = buckets.get(key);
+        if (list) list.push(item);
+        else buckets.set(key, [item]);
+      }
+    }
+  }
+  return buckets;
+}
+
+function findFirstOverlapInBuckets<T extends { start: Date; end: Date }>(
+  start: Date,
+  end: Date,
+  dateStr: string,
+  sameDayOrExactMidnight: boolean,
+  buckets: Map<string, T[]>
+): T | null {
+  if (sameDayOrExactMidnight) {
+    const list = buckets.get(dateStr);
+    if (!list) return null;
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
+      if (overlaps(start, end, item.start, item.end)) {
+        return item;
+      }
+    }
+    return null;
+  }
+
+  const firstDay = startOfLocalDay(start);
+  const lastDay = getIntervalLastDay(start, end);
+  const spanDays = diffDays(firstDay, lastDay);
+  for (let offset = 0; offset <= spanDays; offset++) {
+    const key = offset === 0 ? dateStr : formatLocalDate(addDays(firstDay, offset));
+    const list = buckets.get(key);
+    if (!list) continue;
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
+      if (overlaps(start, end, item.start, item.end)) {
+        return item;
+      }
+    }
+  }
+  return null;
+}
+
+interface PrecomputedCourseSlot {
+  courseId: string;
+  courseSlotId: string;
+  title: string;
+  weekSet: Set<number>;
+  startMin: number;
+  endMin: number;
+}
+
+interface PrecomputedUnavailableSlot {
+  id: string;
+  label: string;
+  startMin: number;
+  endMin: number;
+}
+
 /**
  * Expand CourseSlot rules into concrete Date intervals across [startDate, endDate] (inclusive of both calendar days).
  */
@@ -122,32 +252,64 @@ export function expandCourseSlotsToIntervals(
 
   const courseMap = new Map(courses.map((c) => [c.id, c]));
   const periodMap = new Map(settings.periods.map((p) => [p.period, p]));
-  const result: ExpandedCourseInterval[] = [];
+  const periodStartCache = new Map<number, number>();
+  const periodEndCache = new Map<number, number>();
+  const slotsByDow: PrecomputedCourseSlot[][] = [[], [], [], [], [], [], [], []];
 
+  for (const slot of courseSlots) {
+    const startPeriod = periodMap.get(slot.startPeriod);
+    const endPeriod = periodMap.get(slot.endPeriod);
+    if (!startPeriod || !endPeriod) continue;
+
+    let startMin = periodStartCache.get(slot.startPeriod);
+    if (startMin === undefined) {
+      startMin = timeStrToMinutes(startPeriod.startTime);
+      periodStartCache.set(slot.startPeriod, startMin);
+    }
+    let endMin = periodEndCache.get(slot.endPeriod);
+    if (endMin === undefined) {
+      endMin = timeStrToMinutes(endPeriod.endTime);
+      periodEndCache.set(slot.endPeriod, endMin);
+    }
+    if (endMin <= startMin) continue;
+
+    const bucket = slotsByDow[slot.dayOfWeek];
+    if (!bucket) continue;
+
+    const course = courseMap.get(slot.courseId);
+    bucket.push({
+      courseId: slot.courseId,
+      courseSlotId: slot.id,
+      title: course ? course.name : slot.courseId,
+      weekSet: new Set(slot.weeks),
+      startMin,
+      endMin,
+    });
+  }
+
+  const termStartDate = parseLocalDateTime(settings.termStartDate);
+  const result: ExpandedCourseInterval[] = [];
   const totalDays = diffDays(startDay, endDay);
+
   for (let offset = 0; offset <= totalDays; offset++) {
     const day = addDays(startDay, offset);
-    const weekNum = getWeekNumberForDate(day, settings.termStartDate);
+    const weekNum = getWeekNumberForDate(day, termStartDate);
     if (weekNum < 1) continue;
     const dow = getDayOfWeek(day);
+    const daySlots = slotsByDow[dow];
 
-    for (const slot of courseSlots) {
-      if (slot.dayOfWeek !== dow) continue;
-      if (!slot.weeks.includes(weekNum)) continue;
+    for (let i = 0; i < daySlots.length; i++) {
+      const slot = daySlots[i];
+      if (!slot.weekSet.has(weekNum)) continue;
 
-      const startPeriod = periodMap.get(slot.startPeriod);
-      const endPeriod = periodMap.get(slot.endPeriod);
-      if (!startPeriod || !endPeriod) continue;
-
-      const start = combineDateAndTime(day, startPeriod.startTime);
-      const end = combineDateAndTime(day, endPeriod.endTime);
+      const start = dateAtMinutes(day, slot.startMin);
+      const end = dateAtMinutes(day, slot.endMin);
       if (end.getTime() <= start.getTime()) continue;
 
-      const course = courseMap.get(slot.courseId);
       result.push({
         courseId: slot.courseId,
-        courseSlotId: slot.id,
-        title: course ? course.name : slot.courseId,
+        courseSlotId: slot.courseSlotId,
+        title: slot.title,
         start,
         end,
       });
@@ -172,6 +334,34 @@ export function expandUnavailableToIntervals(
     return [];
   }
 
+  const dailySlots: PrecomputedUnavailableSlot[] = [];
+  const weeklySlotsByDow: PrecomputedUnavailableSlot[][] = [[], [], [], [], [], [], [], []];
+  const dateSlotsByDate = new Map<string, PrecomputedUnavailableSlot[]>();
+
+  for (const slot of unavailableSlots) {
+    const startMin = timeStrToMinutes(slot.startTime);
+    const endMin = timeStrToMinutes(slot.endTime);
+    if (endMin <= startMin) continue;
+
+    const item: PrecomputedUnavailableSlot = {
+      id: slot.id,
+      label: slot.label,
+      startMin,
+      endMin,
+    };
+
+    if (slot.date) {
+      const list = dateSlotsByDate.get(slot.date);
+      if (list) list.push(item);
+      else dateSlotsByDate.set(slot.date, [item]);
+    } else if (slot.dayOfWeek != null) {
+      const bucket = weeklySlotsByDow[slot.dayOfWeek];
+      if (bucket) bucket.push(item);
+    } else {
+      dailySlots.push(item);
+    }
+  }
+
   const result: ExpandedUnavailableInterval[] = [];
   const totalDays = diffDays(startDay, endDay);
 
@@ -180,23 +370,35 @@ export function expandUnavailableToIntervals(
     const dateStr = formatLocalDate(day);
     const dow = getDayOfWeek(day);
 
-    for (const slot of unavailableSlots) {
-      if (slot.date) {
-        if (slot.date !== dateStr) continue;
-      } else if (slot.dayOfWeek != null) {
-        if (slot.dayOfWeek !== dow) continue;
+    for (let i = 0; i < dailySlots.length; i++) {
+      const slot = dailySlots[i];
+      const start = dateAtMinutes(day, slot.startMin);
+      const end = dateAtMinutes(day, slot.endMin);
+      if (end.getTime() > start.getTime()) {
+        result.push({ id: slot.id, label: slot.label, start, end });
       }
+    }
 
-      const start = combineDateAndTime(day, slot.startTime);
-      const end = combineDateAndTime(day, slot.endTime);
-      if (end.getTime() <= start.getTime()) continue;
+    const dowSlots = weeklySlotsByDow[dow];
+    for (let i = 0; i < dowSlots.length; i++) {
+      const slot = dowSlots[i];
+      const start = dateAtMinutes(day, slot.startMin);
+      const end = dateAtMinutes(day, slot.endMin);
+      if (end.getTime() > start.getTime()) {
+        result.push({ id: slot.id, label: slot.label, start, end });
+      }
+    }
 
-      result.push({
-        id: slot.id,
-        label: slot.label,
-        start,
-        end,
-      });
+    const dateSlots = dateSlotsByDate.get(dateStr);
+    if (dateSlots) {
+      for (let i = 0; i < dateSlots.length; i++) {
+        const slot = dateSlots[i];
+        const start = dateAtMinutes(day, slot.startMin);
+        const end = dateAtMinutes(day, slot.endMin);
+        if (end.getTime() > start.getTime()) {
+          result.push({ id: slot.id, label: slot.label, start, end });
+        }
+      }
     }
   }
 
@@ -368,6 +570,14 @@ export function validateSchedule(params: ValidateScheduleParams): ValidationResu
   );
   const fixedEventIntervals = expandFixedEventsToIntervals(fixedEvents);
 
+  const courseIntervalsByDate = bucketIntervalsByDate(courseIntervals);
+  const unavailableIntervalsByDate = bucketIntervalsByDate(unavailableIntervals);
+  const fixedEventIntervalsByDate = bucketIntervalsByDate(
+    fixedEventIntervals,
+    rangeStart,
+    rangeEnd
+  );
+
   const dailyStartMin = timeStrToMinutes(constraints.dailyStartTime);
   const dailyEndMin = timeStrToMinutes(constraints.dailyEndTime);
   const dayNightBoundaryMin = timeStrToMinutes(constraints.dayNightBoundary || '18:00');
@@ -418,51 +628,65 @@ export function validateSchedule(params: ValidateScheduleParams): ValidationResu
 
     // Historical completed blocks are already done — don't fail them on updated availability/deadline/past rules
     if (!isCompleted) {
-      // 2a. Course overlap
-      for (const ci of courseIntervals) {
-        if (overlaps(start, end, ci.start, ci.end)) {
-          violations.push({
-            code: 'OCCUPIES_COURSE',
-            message: `排程块与课程《${ci.title}》时间冲突`,
-            blockId: block.id,
-            taskId: block.taskId,
-            date: dateStr,
-          });
-          break;
-        }
+      const sameDay = isSameLocalDate(start, end);
+      const exactMidnight = !sameDay && isExactNextMidnight(start, end);
+      const singleDaySpan = sameDay || exactMidnight;
+
+      // 2a. Course overlap (bucketed by dateStr)
+      const ci = findFirstOverlapInBuckets(
+        start,
+        end,
+        dateStr,
+        singleDaySpan,
+        courseIntervalsByDate
+      );
+      if (ci) {
+        violations.push({
+          code: 'OCCUPIES_COURSE',
+          message: `排程块与课程《${ci.title}》时间冲突`,
+          blockId: block.id,
+          taskId: block.taskId,
+          date: dateStr,
+        });
       }
 
-      // 2b. Fixed event overlap
-      for (const fe of fixedEventIntervals) {
-        if (overlaps(start, end, fe.start, fe.end)) {
-          violations.push({
-            code: 'OCCUPIES_FIXED_EVENT',
-            message: `排程块与固定事件「${fe.title}」时间冲突`,
-            blockId: block.id,
-            taskId: block.taskId,
-            date: dateStr,
-          });
-          break;
-        }
+      // 2b. Fixed event overlap (bucketed by dateStr)
+      const fe = findFirstOverlapInBuckets(
+        start,
+        end,
+        dateStr,
+        singleDaySpan,
+        fixedEventIntervalsByDate
+      );
+      if (fe) {
+        violations.push({
+          code: 'OCCUPIES_FIXED_EVENT',
+          message: `排程块与固定事件「${fe.title}」时间冲突`,
+          blockId: block.id,
+          taskId: block.taskId,
+          date: dateStr,
+        });
       }
 
-      // 2c. Unavailable slot overlap
-      for (const ui of unavailableIntervals) {
-        if (overlaps(start, end, ui.start, ui.end)) {
-          violations.push({
-            code: 'OCCUPIES_UNAVAILABLE',
-            message: `排程块与不可用时段「${ui.label}」重叠`,
-            blockId: block.id,
-            taskId: block.taskId,
-            date: dateStr,
-          });
-          break;
-        }
+      // 2c. Unavailable slot overlap (bucketed by dateStr)
+      const ui = findFirstOverlapInBuckets(
+        start,
+        end,
+        dateStr,
+        singleDaySpan,
+        unavailableIntervalsByDate
+      );
+      if (ui) {
+        violations.push({
+          code: 'OCCUPIES_UNAVAILABLE',
+          message: `排程块与不可用时段「${ui.label}」重叠`,
+          blockId: block.id,
+          taskId: block.taskId,
+          date: dateStr,
+        });
       }
 
       // 2d. Daily available window
-      const sameDay = isSameLocalDate(start, end);
-      const exactMidnight = !sameDay && isExactNextMidnight(start, end);
       const startMin = getMinutesOfDay(start);
       const endMin = sameDay ? getMinutesOfDay(end) : exactMidnight ? FULL_DAY_MIN : FULL_DAY_MIN + 1;
 
@@ -724,9 +948,78 @@ function isAllowedShortRemainder(
 }
 
 /**
+ * Find the earliest fixed event overlapping [targetStart, targetEnd), skipping events
+ * strictly outside [startDateStr, endDateStr] via fast date-prefix checks.
+ */
+function findFirstOverlappingFixedEvent(
+  fixedEvents: FixedEvent[],
+  startDateStr: string,
+  endDateStr: string,
+  targetStart: Date,
+  targetEnd: Date
+): ExpandedFixedEventInterval | null {
+  let earliest: ExpandedFixedEventInterval | null = null;
+
+  for (let i = 0; i < fixedEvents.length; i++) {
+    const ev = fixedEvents[i];
+    const startPrefix = tryExtractLocalDatePrefix(ev.startTime);
+    const endPrefix = tryExtractLocalDatePrefix(ev.endTime);
+    if (
+      startPrefix !== null &&
+      endPrefix !== null &&
+      (endPrefix < startDateStr || startPrefix > endDateStr)
+    ) {
+      continue;
+    }
+
+    let rawStart: Date;
+    let rawEnd: Date;
+    try {
+      rawStart = parseLocalDateTime(ev.startTime);
+      rawEnd = parseLocalDateTime(ev.endTime);
+    } catch {
+      continue;
+    }
+
+    let start: Date;
+    let end: Date;
+    if (ev.allDay) {
+      start = startOfLocalDay(rawStart);
+      if (
+        rawEnd.getTime() > start.getTime() &&
+        rawEnd.getHours() === 0 &&
+        rawEnd.getMinutes() === 0 &&
+        rawEnd.getSeconds() === 0 &&
+        rawEnd.getMilliseconds() === 0
+      ) {
+        end = rawEnd;
+      } else {
+        end = addDays(startOfLocalDay(rawEnd), 1);
+      }
+    } else {
+      start = rawStart;
+      end = rawEnd;
+    }
+
+    if (end.getTime() <= start.getTime()) continue;
+    if (!overlaps(targetStart, targetEnd, start, end)) continue;
+
+    if (
+      !earliest ||
+      start.getTime() < earliest.start.getTime() ||
+      (start.getTime() === earliest.start.getTime() && end.getTime() < earliest.end.getTime())
+    ) {
+      earliest = { id: ev.id, title: ev.title, start, end };
+    }
+  }
+
+  return earliest;
+}
+
+/**
  * Real-time drag / resize validation for a single block move (FR-502).
- * Checks all constraints relevant to the moved/resized block without failing due to
- * unrelated pre-existing conflicts on other days.
+ * Checks all constraints relevant to the moved/resized block on its target date
+ * and task without expanding the full semester horizon or validating unrelated blocks.
  */
 export function validateSingleBlockMove(
   params: ValidateSingleBlockMoveParams
@@ -791,54 +1084,382 @@ export function validateSingleBlockMove(
     };
   }
 
+  const taskMap = new Map(tasks.map((t) => [t.id, t]));
+  const targetTask = taskMap.get(target.taskId);
+  if (targetTask?.status === 'abandoned') {
+    return { valid: true, violations: [] };
+  }
+
   const oldDuration = minutesBetween(target.startTime, target.endTime);
   const newDuration = minutesBetween(parsedNewStart, parsedNewEnd);
   const isResize = Math.abs(newDuration - oldDuration) > EPSILON;
 
   // Treat the moved block as draft during validation so IN_THE_PAST and all active rules apply
-  const updatedBlocks = blocks.map((b) =>
-    b.id === blockId
-      ? {
-          ...b,
-          startTime: newStart,
-          endTime: newEnd,
-          status: b.status === 'completed' ? ('completed' as const) : ('draft' as const),
-        }
-      : b
-  );
-
-  const fullResult = validateSchedule({
-    blocks: updatedBlocks,
-    tasks,
-    courses,
-    courseSlots,
-    fixedEvents,
-    settings,
-    constraints,
-    now,
-    checkPastForDraftsOnly: true,
-  });
-
+  const movedStatus = target.status === 'completed' ? ('completed' as const) : ('draft' as const);
+  const movedBlock: Block = {
+    ...target,
+    startTime: newStart,
+    endTime: newEnd,
+    status: movedStatus,
+  };
   const movedDateStr = formatLocalDate(parsedNewStart);
-  const relevant = fullResult.violations.filter((v) => {
-    if (v.blockId === blockId || v.relatedBlockId === blockId) {
-      return true;
+  const movedParsedBlock: ParsedBlock = {
+    block: movedBlock,
+    task: targetTask,
+    start: parsedNewStart,
+    end: parsedNewEnd,
+    dateStr: movedDateStr,
+    durationMin: newDuration,
+  };
+
+  const movedStartDay = startOfLocalDay(parsedNewStart);
+  const movedLastDay = getIntervalLastDay(parsedNewStart, parsedNewEnd);
+  const movedEndDateStr = formatLocalDate(movedLastDay);
+
+  // Collect only active blocks relevant to:
+  // 1) movedDateStr (for daily cap & adjacent break check)
+  // 2) [parsedNewStart, parsedNewEnd) overlap check
+  // 3) target.taskId (for short-remainder, splittable & duration checks)
+  const dayBlocks: ParsedBlock[] = [movedParsedBlock];
+  const overlapCandidates: ParsedBlock[] = [movedParsedBlock];
+  const targetTaskBlocks: ParsedBlock[] = [movedParsedBlock];
+
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
+    if (b.id === blockId) continue;
+    const task = taskMap.get(b.taskId);
+    if (task?.status === 'abandoned') continue;
+
+    const isSameTask = b.taskId === target.taskId;
+    if (!isSameTask) {
+      const startPrefix = tryExtractLocalDatePrefix(b.startTime);
+      const endPrefix = tryExtractLocalDatePrefix(b.endTime);
+      if (
+        startPrefix !== null &&
+        endPrefix !== null &&
+        (endPrefix < movedDateStr || startPrefix > movedEndDateStr)
+      ) {
+        continue;
+      }
     }
-    if (v.code === 'EXCEEDS_DAILY_CAP' && v.date === movedDateStr) {
-      return true;
+
+    let bStart: Date;
+    let bEnd: Date;
+    try {
+      bStart = parseLocalDateTime(b.startTime);
+      bEnd = parseLocalDateTime(b.endTime);
+    } catch {
+      continue;
     }
-    if (v.taskId === target.taskId && v.code === 'TASK_DURATION_MISMATCH') {
-      // During live resize drag, task.estimatedMinutes has not been updated yet
-      return !isResize;
+    const bDuration = minutesBetween(bStart, bEnd);
+    if (bDuration <= 0) continue;
+
+    const bDateStr = formatLocalDate(bStart);
+    const pb: ParsedBlock = {
+      block: b,
+      task,
+      start: bStart,
+      end: bEnd,
+      dateStr: bDateStr,
+      durationMin: bDuration,
+    };
+
+    if (isSameTask) {
+      targetTaskBlocks.push(pb);
     }
-    if (v.taskId === target.taskId && v.code === 'UNSPLITTABLE_SPLIT') {
-      return true;
+    if (bDateStr === movedDateStr) {
+      dayBlocks.push(pb);
     }
-    return false;
-  });
+    if (overlaps(parsedNewStart, parsedNewEnd, bStart, bEnd)) {
+      overlapCandidates.push(pb);
+    }
+  }
+
+  const violations: ValidationViolation[] = [];
+
+  // 1. Pairwise block overlap check involving movedBlock
+  if (overlapCandidates.length > 1) {
+    overlapCandidates.sort(
+      (a, b) => a.start.getTime() - b.start.getTime() || a.end.getTime() - b.end.getTime()
+    );
+    for (let i = 0; i < overlapCandidates.length; i++) {
+      const a = overlapCandidates[i];
+      for (let j = i + 1; j < overlapCandidates.length; j++) {
+        const b = overlapCandidates[j];
+        if (b.start.getTime() >= a.end.getTime()) break;
+        if (a.block.id !== blockId && b.block.id !== blockId) continue;
+        if (overlaps(a.start, a.end, b.start, b.end)) {
+          violations.push({
+            code: 'BLOCK_OVERLAP',
+            message: `排程块 ${a.block.id} 与 ${b.block.id} 时间重叠`,
+            blockId: a.block.id,
+            relatedBlockId: b.block.id,
+            taskId: a.block.taskId,
+            date: a.dateStr,
+          });
+        }
+      }
+    }
+  }
+
+  // 2..5 & 9: Per-block checks for movedBlock (skip if completed)
+  if (movedStatus !== 'completed') {
+    // 2a. Course overlap ONLY on [movedStartDay, movedLastDay]
+    const courseIntervals = expandCourseSlotsToIntervals(
+      courseSlots,
+      courses,
+      settings,
+      movedStartDay,
+      movedLastDay
+    );
+    for (let i = 0; i < courseIntervals.length; i++) {
+      const ci = courseIntervals[i];
+      if (overlaps(parsedNewStart, parsedNewEnd, ci.start, ci.end)) {
+        violations.push({
+          code: 'OCCUPIES_COURSE',
+          message: `排程块与课程《${ci.title}》时间冲突`,
+          blockId: movedBlock.id,
+          taskId: movedBlock.taskId,
+          date: movedDateStr,
+        });
+        break;
+      }
+    }
+
+    // 2b. Fixed event overlap ONLY on events touching [movedStartDay, movedLastDay]
+    const fe = findFirstOverlappingFixedEvent(
+      fixedEvents,
+      movedDateStr,
+      movedEndDateStr,
+      parsedNewStart,
+      parsedNewEnd
+    );
+    if (fe) {
+      violations.push({
+        code: 'OCCUPIES_FIXED_EVENT',
+        message: `排程块与固定事件「${fe.title}」时间冲突`,
+        blockId: movedBlock.id,
+        taskId: movedBlock.taskId,
+        date: movedDateStr,
+      });
+    }
+
+    // 2c. Unavailable slot overlap ONLY on [movedStartDay, movedLastDay]
+    const unavailableIntervals = expandUnavailableToIntervals(
+      constraints.unavailableSlots,
+      movedStartDay,
+      movedLastDay
+    );
+    for (let i = 0; i < unavailableIntervals.length; i++) {
+      const ui = unavailableIntervals[i];
+      if (overlaps(parsedNewStart, parsedNewEnd, ui.start, ui.end)) {
+        violations.push({
+          code: 'OCCUPIES_UNAVAILABLE',
+          message: `排程块与不可用时段「${ui.label}」重叠`,
+          blockId: movedBlock.id,
+          taskId: movedBlock.taskId,
+          date: movedDateStr,
+        });
+        break;
+      }
+    }
+
+    // 2d. Daily available window
+    const dailyStartMin = timeStrToMinutes(constraints.dailyStartTime);
+    const dailyEndMin = timeStrToMinutes(constraints.dailyEndTime);
+    const dayNightBoundaryMin = timeStrToMinutes(constraints.dayNightBoundary || '18:00');
+    const sameDay = isSameLocalDate(parsedNewStart, parsedNewEnd);
+    const exactMidnight = !sameDay && isExactNextMidnight(parsedNewStart, parsedNewEnd);
+    const startMin = getMinutesOfDay(parsedNewStart);
+    const endMin = sameDay
+      ? getMinutesOfDay(parsedNewEnd)
+      : exactMidnight
+        ? FULL_DAY_MIN
+        : FULL_DAY_MIN + 1;
+
+    if (
+      (!sameDay && !exactMidnight) ||
+      startMin < dailyStartMin - EPSILON ||
+      endMin > dailyEndMin + EPSILON
+    ) {
+      violations.push({
+        code: 'OUTSIDE_DAILY_WINDOW',
+        message: `排程块超出每日可用时段 [${constraints.dailyStartTime}, ${constraints.dailyEndTime}]`,
+        blockId: movedBlock.id,
+        taskId: movedBlock.taskId,
+        date: movedDateStr,
+      });
+    }
+
+    // 3. Task deadline
+    if (targetTask?.deadline) {
+      const deadlineDate = parseLocalDateTime(targetTask.deadline);
+      if (parsedNewEnd.getTime() > deadlineDate.getTime()) {
+        violations.push({
+          code: 'EXCEEDS_DEADLINE',
+          message: `排程块结束时间晚于任务「${targetTask.title}」截止时间`,
+          blockId: movedBlock.id,
+          taskId: movedBlock.taskId,
+          date: movedDateStr,
+        });
+      }
+    }
+
+    // 4. Past check (Q7)
+    if (now && parsedNewStart.getTime() < now.getTime()) {
+      violations.push({
+        code: 'IN_THE_PAST',
+        message: `排程块开始时间早于当前时刻`,
+        blockId: movedBlock.id,
+        taskId: movedBlock.taskId,
+        date: movedDateStr,
+      });
+    }
+
+    // 5. Duration bounds [minBlockMinutes, maxBlockMinutes] (with exact-remainder exemption per Q2)
+    if (newDuration > constraints.maxBlockMinutes + EPSILON) {
+      violations.push({
+        code: 'INVALID_DURATION',
+        message: `排程块时长 ${Math.round(newDuration)} 分钟超过单块上限 ${constraints.maxBlockMinutes} 分钟`,
+        blockId: movedBlock.id,
+        taskId: movedBlock.taskId,
+        date: movedDateStr,
+      });
+    } else if (newDuration < constraints.minBlockMinutes - EPSILON) {
+      const allowedRemainder = isAllowedShortRemainder(
+        movedParsedBlock,
+        targetTaskBlocks,
+        constraints
+      );
+      if (!allowedRemainder) {
+        violations.push({
+          code: 'INVALID_DURATION',
+          message: `排程块时长 ${Math.round(newDuration)} 分钟低于单块下限 ${constraints.minBlockMinutes} 分钟`,
+          blockId: movedBlock.id,
+          taskId: movedBlock.taskId,
+          date: movedDateStr,
+        });
+      }
+    }
+
+    // 9. Time preference (Q8)
+    if (targetTask && targetTask.timePreference !== 'any') {
+      if (targetTask.timePreference === 'day') {
+        if (
+          (!sameDay && !exactMidnight) ||
+          startMin < DAY_START_PREF_MIN - EPSILON ||
+          endMin > dayNightBoundaryMin + EPSILON
+        ) {
+          violations.push({
+            code: 'TIME_PREFERENCE_VIOLATION',
+            message: `任务「${targetTask.title}」要求仅白天时段（06:00-${constraints.dayNightBoundary}）`,
+            blockId: movedBlock.id,
+            taskId: movedBlock.taskId,
+            date: movedDateStr,
+          });
+        }
+      } else if (targetTask.timePreference === 'night') {
+        if (
+          (!sameDay && !exactMidnight) ||
+          startMin < dayNightBoundaryMin - EPSILON ||
+          endMin > FULL_DAY_MIN + EPSILON
+        ) {
+          violations.push({
+            code: 'TIME_PREFERENCE_VIOLATION',
+            message: `任务「${targetTask.title}」要求仅晚间时段（${constraints.dayNightBoundary}-24:00）`,
+            blockId: movedBlock.id,
+            taskId: movedBlock.taskId,
+            date: movedDateStr,
+          });
+        }
+      }
+    }
+  }
+
+  // 6. Daily cap on movedDateStr
+  const effectiveDailyCap = getEffectiveMaxDailyMinutes(constraints);
+  const todayStr = now ? formatLocalDate(now) : null;
+  const isPastDay = todayStr !== null && movedDateStr < todayStr;
+  let countedCount = 0;
+  let totalDayMinutes = 0;
+  for (let i = 0; i < dayBlocks.length; i++) {
+    const pb = dayBlocks[i];
+    if (isPastDay && pb.block.status === 'completed') continue;
+    countedCount++;
+    totalDayMinutes += pb.durationMin;
+  }
+  if (countedCount > 0 && totalDayMinutes > effectiveDailyCap + EPSILON) {
+    violations.push({
+      code: 'EXCEEDS_DAILY_CAP',
+      message: `${movedDateStr} 累计排程 ${Math.round(totalDayMinutes)} 分钟，超过当日有效上限 ${effectiveDailyCap} 分钟`,
+      date: movedDateStr,
+    });
+  }
+
+  // 8. Adjacent break interval on movedDateStr involving movedBlock (Q8)
+  if (constraints.breakMinutes > 0 && dayBlocks.length > 1) {
+    dayBlocks.sort(
+      (a, b) => a.start.getTime() - b.start.getTime() || a.end.getTime() - b.end.getTime()
+    );
+    for (let i = 0; i < dayBlocks.length - 1; i++) {
+      const prev = dayBlocks[i];
+      const curr = dayBlocks[i + 1];
+      if (prev.block.id !== blockId && curr.block.id !== blockId) continue;
+      if (prev.block.status === 'completed' && curr.block.status === 'completed') {
+        continue;
+      }
+      const gapMin = minutesBetween(prev.end, curr.start);
+      if (gapMin >= -EPSILON && gapMin < constraints.breakMinutes - EPSILON) {
+        violations.push({
+          code: 'BREAK_VIOLATION',
+          message: `相邻排程块间隔 ${Math.max(0, Math.round(gapMin))} 分钟，低于休息间隔要求 ${constraints.breakMinutes} 分钟`,
+          blockId: curr.block.id,
+          relatedBlockId: prev.block.id,
+          taskId: curr.block.taskId,
+          date: movedDateStr,
+        });
+      }
+    }
+  }
+
+  // 7. Per-task duration & unsplittable checks for target.taskId only
+  if (targetTask) {
+    if (!targetTask.splittable && targetTaskBlocks.length > 1) {
+      violations.push({
+        code: 'UNSPLITTABLE_SPLIT',
+        message: `不可拆分任务「${targetTask.title}」被拆分为 ${targetTaskBlocks.length} 个块`,
+        taskId: target.taskId,
+      });
+    }
+
+    if (!isResize) {
+      let totalTaskMin = 0;
+      let hasMutableBlock = false;
+      for (let i = 0; i < targetTaskBlocks.length; i++) {
+        const pb = targetTaskBlocks[i];
+        totalTaskMin += pb.durationMin;
+        if (pb.block.status !== 'completed' && pb.block.status !== 'locked') {
+          hasMutableBlock = true;
+        }
+      }
+      if (totalTaskMin > targetTask.estimatedMinutes + EPSILON) {
+        violations.push({
+          code: 'TASK_DURATION_MISMATCH',
+          message: `任务「${targetTask.title}」已排总时长 ${Math.round(totalTaskMin)} 分钟超过预计耗时 ${targetTask.estimatedMinutes} 分钟`,
+          taskId: target.taskId,
+        });
+      } else if (totalTaskMin < targetTask.estimatedMinutes - EPSILON && hasMutableBlock) {
+        violations.push({
+          code: 'TASK_DURATION_MISMATCH',
+          message: `任务「${targetTask.title}」已排总时长 ${Math.round(totalTaskMin)} 分钟不等于预计耗时 ${targetTask.estimatedMinutes} 分钟`,
+          taskId: target.taskId,
+        });
+      }
+    }
+  }
 
   return {
-    valid: relevant.length === 0,
-    violations: relevant,
+    valid: violations.length === 0,
+    violations,
   };
 }

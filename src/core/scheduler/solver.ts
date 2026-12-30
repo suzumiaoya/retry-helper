@@ -71,6 +71,8 @@ interface DaySlotState {
   fixedBusy: MinuteInterval[];
   blocks: DayOccupiedBlock[];
   scheduledMinutes: number;
+  cachedFreeIntervals?: MinuteInterval[] | null;
+  cachedFreeBreakMinutes?: number;
 }
 
 interface TaskPlanItem {
@@ -336,9 +338,10 @@ function getTaskDayWindow(
   dailyStartMin: number,
   dailyEndMin: number,
   dayNightBoundaryMin: number,
-  effectiveNow: Date,
+  effectiveNowMin: number,
   effectiveNowDayStr: string,
-  deadlineDate: Date | null
+  deadlineDayStr: string | null,
+  deadlineMin: number
 ): MinuteInterval | null {
   let winStart = dailyStartMin;
   let winEnd = dailyEndMin;
@@ -348,8 +351,7 @@ function getTaskDayWindow(
     return null;
   }
   if (day.dateStr === effectiveNowDayStr) {
-    const nowMin = effectiveNow.getHours() * 60 + effectiveNow.getMinutes();
-    if (nowMin > winStart) winStart = nowMin;
+    if (effectiveNowMin > winStart) winStart = effectiveNowMin;
   }
 
   // Time preference (Q8)
@@ -362,14 +364,12 @@ function getTaskDayWindow(
   }
 
   // Deadline cutoff
-  if (deadlineDate) {
-    const deadlineDayStr = formatLocalDate(deadlineDate);
+  if (deadlineDayStr !== null) {
     if (day.dateStr > deadlineDayStr) {
       return null;
     }
     if (day.dateStr === deadlineDayStr) {
-      const dlMin = deadlineDate.getHours() * 60 + deadlineDate.getMinutes();
-      winEnd = Math.min(winEnd, dlMin);
+      winEnd = Math.min(winEnd, deadlineMin);
     }
   }
 
@@ -379,21 +379,51 @@ function getTaskDayWindow(
 
 /**
  * Compute free intervals for a day respecting fixed occupancy and scheduled blocks + breakMinutes.
+ * Caches full-day free intervals on `day.cachedFreeIntervals` and clips to `window` to avoid
+ * redundant sorting and interval merging across candidate checks.
  */
 function getDayFreeIntervals(
   day: DaySlotState,
   window: MinuteInterval,
   breakMinutes: number
 ): MinuteInterval[] {
-  const combinedBusy: MinuteInterval[] = [...day.fixedBusy];
-  for (const b of day.blocks) {
-    combinedBusy.push({
-      start: Math.max(0, b.startMin - breakMinutes),
-      end: Math.min(FULL_DAY_MIN, b.endMin + breakMinutes),
-    });
+  if (window.end <= window.start) return [];
+
+  let fullDayFree =
+    day.cachedFreeBreakMinutes === breakMinutes ? day.cachedFreeIntervals : null;
+
+  if (!fullDayFree) {
+    let merged: MinuteInterval[];
+    if (day.blocks.length === 0) {
+      merged = day.fixedBusy;
+    } else {
+      const combinedBusy: MinuteInterval[] = [...day.fixedBusy];
+      for (let i = 0; i < day.blocks.length; i++) {
+        const b = day.blocks[i];
+        combinedBusy.push({
+          start: Math.max(0, b.startMin - breakMinutes),
+          end: Math.min(FULL_DAY_MIN, b.endMin + breakMinutes),
+        });
+      }
+      merged = mergeIntervals(combinedBusy);
+    }
+    fullDayFree = subtractIntervals(0, FULL_DAY_MIN, merged);
+    day.cachedFreeIntervals = fullDayFree;
+    day.cachedFreeBreakMinutes = breakMinutes;
   }
-  const merged = mergeIntervals(combinedBusy);
-  return subtractIntervals(window.start, window.end, merged);
+
+  const free: MinuteInterval[] = [];
+  for (let i = 0; i < fullDayFree.length; i++) {
+    const g = fullDayFree[i];
+    if (g.end <= window.start) continue;
+    if (g.start >= window.end) break;
+    const s = g.start > window.start ? g.start : window.start;
+    const e = g.end < window.end ? g.end : window.end;
+    if (e > s) {
+      free.push({ start: s, end: e });
+    }
+  }
+  return free;
 }
 
 /**
@@ -412,6 +442,12 @@ function estimateAvailableMinutesForTask(
   effectiveNowDayStr: string,
   deadlineDate: Date | null
 ): number {
+  const effectiveNowMin = effectiveNow.getHours() * 60 + effectiveNow.getMinutes();
+  const deadlineDayStr = deadlineDate ? formatLocalDate(deadlineDate) : null;
+  const deadlineMin = deadlineDate
+    ? deadlineDate.getHours() * 60 + deadlineDate.getMinutes()
+    : FULL_DAY_MIN;
+
   let totalAvailable = 0;
   for (const day of days) {
     const remainingCap = effectiveDailyCap - day.scheduledMinutes;
@@ -423,9 +459,10 @@ function estimateAvailableMinutesForTask(
       dailyStartMin,
       dailyEndMin,
       dayNightBoundaryMin,
-      effectiveNow,
+      effectiveNowMin,
       effectiveNowDayStr,
-      deadlineDate
+      deadlineDayStr,
+      deadlineMin
     );
     if (!win) continue;
 
@@ -481,18 +518,24 @@ function scoreCandidatePlacement(params: {
   // 2. Priority weight
   const priorityWeight = PRIORITY_SCORE[effectivePriority];
 
-  // 3. Spread chunks of same task across different days
-  const sameTaskCount = day.blocks.filter((b) => b.taskId === task.id).length;
-  const taskSpread = sameTaskCount === 0 ? 35 : -50 * sameTaskCount;
-
-  // 4. Spread study/course blocks of same course across different days
-  let courseSpread = 0;
-  if (task.courseId) {
-    const sameCourseCount = day.blocks.filter(
-      (b) => b.courseId === task.courseId && (task.source === 'study' ? b.isStudy : true)
-    ).length;
-    courseSpread = sameCourseCount === 0 ? 20 : -22 * sameCourseCount;
+  // 3 & 4. Spread chunks of same task and same course across different days
+  let sameTaskCount = 0;
+  let sameCourseCount = 0;
+  const taskCourseId = task.courseId;
+  const isStudyTask = task.source === 'study';
+  for (let i = 0; i < day.blocks.length; i++) {
+    const b = day.blocks[i];
+    if (b.taskId === task.id) sameTaskCount++;
+    if (taskCourseId && b.courseId === taskCourseId && (!isStudyTask || b.isStudy)) {
+      sameCourseCount++;
+    }
   }
+  const taskSpread = sameTaskCount === 0 ? 35 : -50 * sameTaskCount;
+  const courseSpread = taskCourseId
+    ? sameCourseCount === 0
+      ? 20
+      : -22 * sameCourseCount
+    : 0;
 
   // 5. Minimize fragmenting large free gaps
   const leftRem = startMin - gap.start;
@@ -567,6 +610,11 @@ function findBestPlacementForChunk(params: {
 
   const gran = Math.max(1, Math.round(constraints.slotGranularityMinutes || 15));
   const totalHorizonDays = days.length;
+  const effectiveNowMin = effectiveNow.getHours() * 60 + effectiveNow.getMinutes();
+  const deadlineDayStr = deadlineDate ? formatLocalDate(deadlineDate) : null;
+  const deadlineMin = deadlineDate
+    ? deadlineDate.getHours() * 60 + deadlineDate.getMinutes()
+    : FULL_DAY_MIN;
   let best: CandidatePlacement | null = null;
 
   for (const day of days) {
@@ -583,9 +631,10 @@ function findBestPlacementForChunk(params: {
       dailyStartMin,
       dailyEndMin,
       dayNightBoundaryMin,
-      effectiveNow,
+      effectiveNowMin,
       effectiveNowDayStr,
-      deadlineDate
+      deadlineDayStr,
+      deadlineMin
     );
     if (!win || win.end - win.start < durationMin - EPSILON) {
       continue;
@@ -847,6 +896,7 @@ export function solveSchedule(params: SolveScheduleParams): ScheduleResult {
       fixedBusy: [],
       blocks: [],
       scheduledMinutes: 0,
+      cachedFreeIntervals: null,
     };
     days.push(state);
     dayByDateStr.set(dateStr, state);
@@ -898,6 +948,7 @@ export function solveSchedule(params: SolveScheduleParams): ScheduleResult {
       isStudy: task?.source === 'study',
     });
     day.scheduledMinutes += dur;
+    day.cachedFreeIntervals = null;
   }
 
   // Sort tasks: nearer deadline first (no-deadline last, Q9), higher effective priority first,
@@ -1059,8 +1110,10 @@ export function solveSchedule(params: SolveScheduleParams): ScheduleResult {
           courseId: task.courseId,
           isStudy: task.source === 'study',
         };
-        days[best.dayIndex].blocks.push(occupied);
-        days[best.dayIndex].scheduledMinutes += dur;
+        const targetDay = days[best.dayIndex];
+        targetDay.blocks.push(occupied);
+        targetDay.scheduledMinutes += dur;
+        targetDay.cachedFreeIntervals = null;
         tentative.push({ placement: best, durationMin: dur, occupied });
       }
 
@@ -1076,7 +1129,10 @@ export function solveSchedule(params: SolveScheduleParams): ScheduleResult {
           const t = tentative[k];
           const day = days[t.placement.dayIndex];
           const idx = day.blocks.lastIndexOf(t.occupied);
-          if (idx >= 0) day.blocks.splice(idx, 1);
+          if (idx >= 0) {
+            day.blocks.splice(idx, 1);
+            day.cachedFreeIntervals = null;
+          }
           day.scheduledMinutes -= t.durationMin;
         }
       }
@@ -1151,8 +1207,10 @@ export function solveSchedule(params: SolveScheduleParams): ScheduleResult {
           courseId: task.courseId,
           isStudy: task.source === 'study',
         };
-        days[chosen.placement.dayIndex].blocks.push(occupied);
-        days[chosen.placement.dayIndex].scheduledMinutes += chosen.dur;
+        const targetDay = days[chosen.placement.dayIndex];
+        targetDay.blocks.push(occupied);
+        targetDay.scheduledMinutes += chosen.dur;
+        targetDay.cachedFreeIntervals = null;
         tentative.push({
           placement: chosen.placement,
           durationMin: chosen.dur,
@@ -1171,7 +1229,10 @@ export function solveSchedule(params: SolveScheduleParams): ScheduleResult {
           const t = tentative[k];
           const day = days[t.placement.dayIndex];
           const idx = day.blocks.lastIndexOf(t.occupied);
-          if (idx >= 0) day.blocks.splice(idx, 1);
+          if (idx >= 0) {
+            day.blocks.splice(idx, 1);
+            day.cachedFreeIntervals = null;
+          }
           day.scheduledMinutes -= t.durationMin;
         }
       }

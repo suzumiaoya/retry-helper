@@ -26,14 +26,17 @@ function formatHoursCompact(minutes: number): string {
   return Number.isInteger(h) ? `${h}h` : `${h.toFixed(1)}h`;
 }
 
-function formatDeadlineCompact(deadline?: string | null): {
+function formatDeadlineCompact(
+  deadline: string | null | undefined,
+  now: Date,
+): {
   label: string;
   urgent: boolean;
 } {
   if (!deadline) return { label: '无截止', urgent: false };
   try {
     const dt = parseLocalDateTime(deadline);
-    const days = diffDays(new Date(), dt);
+    const days = diffDays(now, dt);
     const mm = dt.getMonth() + 1;
     const dd = dt.getDate();
     if (days < 0) {
@@ -73,6 +76,7 @@ export function SidebarTaskQueue({
     () => new Map(courses.map((c) => [c.id, c])),
     [courses],
   );
+  const renderNow = new Date();
 
   const { pendingTasks, overdueTasks, activeTasks } = useMemo(() => {
     const active: Task[] = [];
@@ -232,7 +236,7 @@ export function SidebarTaskQueue({
         ) : (
           visibleTasks.map((task) => {
             const course = task.courseId ? courseMap.get(task.courseId) : undefined;
-            const dl = formatDeadlineCompact(task.deadline);
+            const dl = formatDeadlineCompact(task.deadline, renderNow);
             const isOverdue = task.status === 'overdue';
             const isScheduled = task.status === 'scheduled';
 

@@ -240,6 +240,7 @@ interface PositionedBlock {
   block: Block;
   startMin: number;
   endMin: number;
+  timeRangeLabel: string;
   colIndex: number;
   colCount: number;
 }
@@ -360,6 +361,7 @@ function layoutDayBlocks(
         block: item.block,
         startMin: item.startMin,
         endMin: item.endMin,
+        timeRangeLabel: `${minutesToTimeStr(item.startMin)}–${minutesToTimeStr(item.endMin)}`,
         colIndex: item.col,
         colCount: totalCols,
       });
@@ -387,7 +389,7 @@ function layoutDayBlocks(
   return result;
 }
 
-export function WeekCalendarView({
+function WeekCalendarViewImpl({
   selectedWeek,
   onChangeWeek: _onChangeWeek,
   onOpenImport,
@@ -560,7 +562,12 @@ export function WeekCalendarView({
   // Fixed events for this week
   const { timedFixedByDay, allDayFixedByDay, hasAnyAllDay } = useMemo(() => {
     const timed: Array<
-      Array<{ event: FixedEvent; startMin: number; endMin: number }>
+      Array<{
+        event: FixedEvent;
+        startMin: number;
+        endMin: number;
+        timeRangeLabel: string;
+      }>
     > = Array.from({ length: 7 }, () => []);
     const allDay: Array<FixedEvent[]> = Array.from({ length: 7 }, () => []);
     const dayIndexByStr = new Map(weekDays.map((d, idx) => [d.dateStr, idx]));
@@ -579,7 +586,12 @@ export function WeekCalendarView({
           const sMin = getMinutesOfDay(s);
           const eMin = isSameLocalDate(s, e) ? getMinutesOfDay(e) : 1440;
           if (eMin > sMin) {
-            timed[idx].push({ event: ev, startMin: sMin, endMin: eMin });
+            timed[idx].push({
+              event: ev,
+              startMin: sMin,
+              endMin: eMin,
+              timeRangeLabel: `${minutesToTimeStr(sMin)}–${minutesToTimeStr(eMin)}`,
+            });
           }
         }
       } catch {
@@ -1104,12 +1116,15 @@ export function WeekCalendarView({
     cleanupPointerListenersRef.current = null;
 
     dragStateRef.current = initialDrag;
-    setDragState(initialDrag);
+    const cachedContainerRect =
+      columnsContainerRef.current?.getBoundingClientRect() ?? null;
 
     const handlePointerMove = (moveEvent: PointerEvent) => {
       const current = dragStateRef.current;
       if (!current) return;
-      const containerRect = columnsContainerRef.current?.getBoundingClientRect();
+      const containerRect =
+        cachedContainerRect ??
+        columnsContainerRef.current?.getBoundingClientRect();
       if (!containerRect || containerRect.width <= 0) return;
 
       const dx = moveEvent.clientX - current.originClientX;
@@ -1208,15 +1223,20 @@ export function WeekCalendarView({
 
     const handlePointerCancel = () => {
       detachListeners();
+      const wasMoved = dragStateRef.current?.hasMoved ?? false;
       dragStateRef.current = null;
-      setDragState(null);
+      if (wasMoved) {
+        setDragState(null);
+      }
     };
 
     const handlePointerUp = () => {
       detachListeners();
       const current = dragStateRef.current;
       dragStateRef.current = null;
-      setDragState(null);
+      if (current?.hasMoved) {
+        setDragState(null);
+      }
       if (!current) return;
 
       if (!current.hasMoved) {
@@ -2200,7 +2220,7 @@ export function WeekCalendarView({
                   )}
 
                   {/* Layer 3: Fixed Non-Course Events (FR-501: non-draggable) */}
-                  {timedFixedByDay[dayIdx].map(({ event, startMin, endMin }) => {
+                  {timedFixedByDay[dayIdx].map(({ event, startMin, endMin, timeRangeLabel }) => {
                     const s = clamp(startMin, gridStartMin, gridEndMin);
                     const e = clamp(endMin, gridStartMin, gridEndMin);
                     if (e <= s) return null;
@@ -2246,7 +2266,7 @@ export function WeekCalendarView({
                               isMobileDayView ? 'text-[11.5px]' : 'text-[10px]'
                             }`}
                           >
-                            {formatBlockTimeRange(event.startTime, event.endTime)}
+                            {timeRangeLabel}
                           </div>
                         )}
                       </button>
@@ -2255,7 +2275,7 @@ export function WeekCalendarView({
 
                   {/* Layer 4: Scheduled Blocks (Zero backdrop-filter, 60 FPS) */}
                   {blocksByDay[dayIdx].map(
-                    ({ block, startMin, endMin, colIndex, colCount }) => {
+                    ({ block, startMin, endMin, timeRangeLabel, colIndex, colCount }) => {
                       const s = clamp(startMin, gridStartMin, gridEndMin);
                       const e = clamp(endMin, gridStartMin, gridEndMin);
                       if (e <= s) return null;
@@ -2316,7 +2336,7 @@ export function WeekCalendarView({
                               touchAction: isMobile ? 'manipulation' : 'none',
                             } as React.CSSProperties
                           }
-                          title={`${task?.title ?? block.taskId} · ${formatBlockTimeRange(block.startTime, block.endTime)} · ${statusMeta.label}`}
+                          title={`${task?.title ?? block.taskId} · ${timeRangeLabel} · ${statusMeta.label}`}
                         >
                           <div className="flex items-center justify-between gap-1.5">
                             <span
@@ -2358,10 +2378,7 @@ export function WeekCalendarView({
                               }`}
                             >
                               <span className="truncate tabular-nums">
-                                {formatBlockTimeRange(
-                                  block.startTime,
-                                  block.endTime,
-                                )}
+                                {timeRangeLabel}
                               </span>
                               {course && (
                                 <span className="flex shrink-0 items-center gap-1">
@@ -3490,3 +3507,5 @@ export function WeekCalendarView({
     </div>
   );
 }
+
+export const WeekCalendarView = React.memo(WeekCalendarViewImpl);

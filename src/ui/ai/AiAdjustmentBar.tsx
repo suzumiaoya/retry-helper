@@ -11,7 +11,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { COPILOT_STARTER_CAPSULES } from '@/core/demo/replayLibrary';
+import { COPILOT_STARTER_CAPSULES } from '@/core/demo/copilotCapsules';
 import type { AiConversationTurn, UnifiedAiAction } from '@/core/types';
 import { useAppStore } from '@/store/useAppStore';
 import {

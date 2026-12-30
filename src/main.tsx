@@ -1,6 +1,6 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
-import '@fontsource-variable/inter';
+import './styles/inter-latin.css';
 import './styles/liquid-glass.css';
 import { App } from './App';
 import { isTauriRuntime } from './services/storage';
