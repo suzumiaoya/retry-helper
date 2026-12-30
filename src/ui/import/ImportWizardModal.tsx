@@ -3,20 +3,29 @@ import {
   AlertTriangle,
   Calendar,
   CheckCircle2,
+  Clock,
   FileSpreadsheet,
   FileUp,
   Plus,
   Sparkles,
+  Table2,
   Trash2,
+  Upload,
   Wand2,
 } from 'lucide-react';
 import type {
   CourseSlotDraft,
   DayOfWeek,
   ParsedFixedEventDraft,
+  PeriodItem,
   UnparsedItem,
 } from '@/core/types';
 import { formatLocalDate, getWeekMonday } from '@/core/dateUtils';
+import {
+  parseExcelTimetable,
+  SAMPLE_EXCEL_TIMETABLE_HTML,
+  type ExcelFormat,
+} from '@/core/parsers/excelTimetable';
 import {
   parseWakeUpCsv,
   parseWeeksExpression,
@@ -39,7 +48,15 @@ export interface ImportWizardModalProps {
   onClose: () => void;
 }
 
-type ImportTab = 'ics' | 'csv' | 'manual';
+type ImportTab = 'ics' | 'excel' | 'csv' | 'manual';
+
+const EXCEL_FORMAT_LABELS: Record<ExcelFormat, string> = {
+  xlsx: 'OOXML .xlsx',
+  'html-xls': '教务表格 .xls',
+  'xml-xls': 'XML 表格 .xls',
+  'biff-xls': '旧版二进制 .xls',
+  unknown: '未知格式',
+};
 
 const DAY_LABELS: Record<DayOfWeek, string> = {
   1: '周一',
@@ -114,6 +131,20 @@ export function ImportWizardModal({ open, onClose }: ImportWizardModalProps) {
   );
   const [syncTermStart, setSyncTermStart] = useState(true);
 
+  // Excel (.xlsx / .xls) import state
+  const [excelMeta, setExcelMeta] = useState<{
+    fileName: string;
+    format: ExcelFormat;
+    detectedTermLabel?: string;
+    detectedCampus?: string;
+    detectedPeriods?: PeriodItem[];
+    skippedCancelledCount: number;
+    mergedSlotCount: number;
+  } | null>(null);
+  const [syncExcelPeriods, setSyncExcelPeriods] = useState(true);
+  const [excelParsing, setExcelParsing] = useState(false);
+  const [isDraggingExcel, setIsDraggingExcel] = useState(false);
+
   // Parsed preview state (never written to store until confirmed per FR-105)
   const [draftSlots, setDraftSlots] = useState<CourseSlotDraft[]>([]);
   const [weeksInputs, setWeeksInputs] = useState<Record<string, string>>({});
@@ -168,6 +199,7 @@ export function ImportWizardModal({ open, onClose }: ImportWizardModalProps) {
       toast.warning('请先上传或粘贴 ICS 内容');
       return;
     }
+    setExcelMeta(null);
     const res = parseWakeUpIcs(textToParse, termStart, settings.periods);
     applyParseResult(res.slots, res.unparsed, res.fixedEvents ?? []);
     toast.info(
@@ -180,11 +212,68 @@ export function ImportWizardModal({ open, onClose }: ImportWizardModalProps) {
       toast.warning('请先上传或粘贴 WakeUp CSV 内容');
       return;
     }
+    setExcelMeta(null);
     const res = parseWakeUpCsv(textToParse);
     applyParseResult(res.slots, res.unparsed, []);
     toast.info(
       `CSV 解析完成：${res.slots.length} 条课程时段，${res.unparsed.length} 条待确认`,
     );
+  };
+
+  const handleParseExcelInput = async (
+    input: ArrayBuffer | Uint8Array | string,
+    fileName: string,
+  ) => {
+    setExcelParsing(true);
+    try {
+      const res = await parseExcelTimetable(input, fileName);
+      setExcelMeta({
+        fileName,
+        format: res.format,
+        detectedTermLabel: res.detectedTermLabel,
+        detectedCampus: res.detectedCampus,
+        detectedPeriods: res.detectedPeriods,
+        skippedCancelledCount: res.skippedCancelledCount,
+        mergedSlotCount: res.mergedSlotCount,
+      });
+      if (res.detectedPeriods && res.detectedPeriods.length >= 4) {
+        setSyncExcelPeriods(true);
+      }
+      applyParseResult(res.slots, res.unparsed, []);
+
+      if (res.slots.length === 0 && res.unparsed.length > 0) {
+        toast.warning(res.unparsed[0].reason);
+      } else if (res.slots.length === 0) {
+        toast.warning('未在该 Excel 文件中识别到有效课程时段');
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Excel 文件解析失败';
+      toast.error(msg);
+    } finally {
+      setExcelParsing(false);
+    }
+  };
+
+  const handleExcelFile = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      const buf = await file.arrayBuffer();
+      await handleParseExcelInput(buf, file.name);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '读取 Excel 文件失败');
+    }
+  };
+
+  const handleExcelFileChange = (
+    event: React.ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    void handleExcelFile(file);
+  };
+
+  const handleLoadSampleExcel = () => {
+    void handleParseExcelInput(SAMPLE_EXCEL_TIMETABLE_HTML, '示例教务课表.xls');
   };
 
   const handleFileRead = (
@@ -351,13 +440,24 @@ export function ImportWizardModal({ open, onClose }: ImportWizardModalProps) {
       updateSettings({ termStartDate: importTermStart });
     }
 
+    let syncedPeriodsCount = 0;
+    if (
+      activeTab === 'excel' &&
+      syncExcelPeriods &&
+      excelMeta?.detectedPeriods &&
+      excelMeta.detectedPeriods.length >= 4
+    ) {
+      updateSettings({ periods: excelMeta.detectedPeriods });
+      syncedPeriodsCount = excelMeta.detectedPeriods.length;
+    }
+
     importParsedSchedule(draftSlots, draftFixedEvents, importMode);
     toast.success(
       `已${importMode === 'overwrite' ? '覆盖' : '追加'}导入 ${draftSlots.length} 条课程时段${
         draftFixedEvents.length > 0
           ? `与 ${draftFixedEvents.length} 条固定事件`
           : ''
-      }`,
+      }${syncedPeriodsCount > 0 ? `，并同步更新 ${syncedPeriodsCount} 节作息表` : ''}`,
     );
     onClose();
   };
@@ -367,6 +467,7 @@ export function ImportWizardModal({ open, onClose }: ImportWizardModalProps) {
     setDraftFixedEvents([]);
     setUnparsedItems([]);
     setWeeksInputs({});
+    setExcelMeta(null);
     setHasParsed(false);
     setResolvingUnparsedIdx(null);
   };
@@ -377,7 +478,7 @@ export function ImportWizardModal({ open, onClose }: ImportWizardModalProps) {
       onClose={onClose}
       size="xl"
       title="导入课表"
-      subtitle="支持 WakeUp ICS、WakeUp CSV 与手动补录；导入前可在下方逐行校正，确认后才写入正式课表"
+      subtitle="支持 WakeUp ICS、Excel（.xlsx / .xls）、WakeUp CSV 与手动补录；导入前可在下方逐行校正，确认后才写入正式课表"
       footer={
         <div className="flex w-full flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3 text-xs">
@@ -429,7 +530,7 @@ export function ImportWizardModal({ open, onClose }: ImportWizardModalProps) {
     >
       <div className="space-y-4">
         {/* Segmented Channel Switcher */}
-        <div className="lg-nav-track inline-flex flex-wrap items-center gap-1 rounded-full p-1">
+        <div className="lg-nav-track inline-flex flex-wrap items-center gap-1 rounded-2xl p-1 sm:rounded-full">
           <button
             type="button"
             onClick={() => setActiveTab('ics')}
@@ -441,6 +542,18 @@ export function ImportWizardModal({ open, onClose }: ImportWizardModalProps) {
           >
             <Calendar className="h-3.5 w-3.5" />
             <span>WakeUp ICS（推荐）</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('excel')}
+            className={`flex cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium transition-all ${
+              activeTab === 'excel'
+                ? 'lg-nav-pill-active'
+                : 'lg-text-secondary hover:bg-white/35 dark:hover:bg-white/10'
+            }`}
+          >
+            <Table2 className="h-3.5 w-3.5" />
+            <span>Excel (.xlsx / .xls)</span>
           </button>
           <button
             type="button"
@@ -467,6 +580,122 @@ export function ImportWizardModal({ open, onClose }: ImportWizardModalProps) {
             <span>手动添加</span>
           </button>
         </div>
+
+        {/* Tab: Excel (.xlsx / .xls) */}
+        {activeTab === 'excel' && (
+          <div className="lg-tile space-y-3 rounded-2xl p-4">
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setIsDraggingExcel(true);
+              }}
+              onDragLeave={() => setIsDraggingExcel(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setIsDraggingExcel(false);
+                const file = e.dataTransfer.files?.[0];
+                void handleExcelFile(file);
+              }}
+              className={`flex flex-col items-center justify-center gap-2.5 rounded-2xl border border-dashed px-4 py-6 text-center transition-colors ${
+                isDraggingExcel
+                  ? 'border-[#007AFF] bg-[#007AFF]/10 dark:border-[#0A84FF] dark:bg-[#0A84FF]/15'
+                  : 'border-black/15 bg-white/45 dark:border-white/15 dark:bg-white/[0.04]'
+              }`}
+            >
+              <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[#007AFF]/12 text-[#007AFF] dark:bg-[#0A84FF]/20 dark:text-[#0A84FF]">
+                <Upload className="h-5 w-5" />
+              </div>
+              <div className="space-y-1">
+                <div className="text-xs font-semibold lg-text-primary">
+                  {excelParsing
+                    ? '正在本地解析 Excel 课表…'
+                    : '拖拽或选择教务系统导出的 Excel 课表文件'}
+                </div>
+                <p className="text-[11px] leading-relaxed lg-text-muted">
+                  原生本地解析 <span className="font-mono">.xlsx</span> 与教务表格{' '}
+                  <span className="font-mono">.xls</span>
+                  ，自动识别合并单元格、单双周、多课同格，过滤停课记录并忽略个人学号信息
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                <label className="lg-btn lg-btn-primary h-8 cursor-pointer px-3.5 text-xs">
+                  <FileUp className="h-3.5 w-3.5" />
+                  <span>选择 .xlsx / .xls 文件</span>
+                  <input
+                    type="file"
+                    accept=".xlsx,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/html"
+                    className="hidden"
+                    onChange={handleExcelFileChange}
+                  />
+                </label>
+                <GlassButton
+                  size="sm"
+                  variant="ghost"
+                  icon={<Sparkles className="h-3.5 w-3.5" />}
+                  onClick={handleLoadSampleExcel}
+                  disabled={excelParsing}
+                >
+                  体验示例 Excel 课表
+                </GlassButton>
+              </div>
+            </div>
+
+            {excelMeta && (
+              <div className="space-y-2 rounded-2xl border border-black/[0.07] bg-white/55 px-3.5 py-3 text-xs dark:border-white/10 dark:bg-white/[0.05]">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-semibold lg-text-primary">
+                    {excelMeta.fileName}
+                  </span>
+                  <GlassBadge variant="info">
+                    {EXCEL_FORMAT_LABELS[excelMeta.format]}
+                  </GlassBadge>
+                  {excelMeta.detectedTermLabel && (
+                    <GlassBadge variant="default">
+                      {excelMeta.detectedTermLabel}
+                    </GlassBadge>
+                  )}
+                  {excelMeta.mergedSlotCount > 0 && (
+                    <span className="text-[11px] lg-text-secondary">
+                      · 自动合并 {excelMeta.mergedSlotCount} 条重复周次
+                    </span>
+                  )}
+                  {excelMeta.skippedCancelledCount > 0 && (
+                    <span className="text-[11px] text-amber-700 dark:text-amber-300">
+                      · 已过滤 {excelMeta.skippedCancelledCount} 条停课记录
+                    </span>
+                  )}
+                </div>
+
+                {excelMeta.detectedPeriods &&
+                  excelMeta.detectedPeriods.length >= 4 && (
+                    <label className="flex cursor-pointer items-start gap-2 rounded-xl bg-[#007AFF]/[0.08] px-3 py-2 text-[11.5px] leading-snug lg-text-primary dark:bg-[#0A84FF]/[0.14]">
+                      <input
+                        type="checkbox"
+                        className="mt-0.5 shrink-0"
+                        checked={syncExcelPeriods}
+                        onChange={(e) => setSyncExcelPeriods(e.target.checked)}
+                      />
+                      <Clock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#007AFF] dark:text-[#0A84FF]" />
+                      <span className="min-w-0 flex-1">
+                        导入时同步更新作息时间表（识别到
+                        {excelMeta.detectedCampus
+                          ? `${excelMeta.detectedCampus} `
+                          : ''}
+                        {excelMeta.detectedPeriods.length} 节：
+                        {excelMeta.detectedPeriods[0]?.startTime}–
+                        {
+                          excelMeta.detectedPeriods[
+                            excelMeta.detectedPeriods.length - 1
+                          ]?.endTime
+                        }
+                        ）
+                      </span>
+                    </label>
+                  )}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Tab 1: ICS */}
         {activeTab === 'ics' && (
